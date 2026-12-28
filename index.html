@@ -1,8 +1,32 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>3D Flood Risk Visualiser</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe8ff;
+               font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #ui { position: fixed; top: 12px; left: 12px; width: 330px; max-height: calc(100vh - 24px);
+        overflow-y: auto; box-sizing: border-box; padding: 12px 14px;
+        background: rgba(255,255,255,0.93); border-radius: 10px; font-size: 13px; line-height: 1.4;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.25); }
+  #ui h1 { font-size: 16px; margin: 0 0 8px; }
+  #ui h2 { font-size: 13px; margin: 12px 0 4px; }
+  #ui button { font: inherit; padding: 4px 9px; margin: 0 4px 4px 0; border: 1px solid #98a;
+               border-radius: 6px; background: #f4f6fb; cursor: pointer; }
+  #ui button:hover { background: #e3e9f7; }
+  #ui table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  #ui th, #ui td { padding: 3px 4px; text-align: center; border-bottom: 1px solid #e2e5ee; }
+  #ui th:first-child, #ui td:first-child { text-align: left; }
+  #ui ol { margin: 4px 0 0 18px; padding: 0; }
+  #ui li { margin-bottom: 3px; }
+  .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 3px; vertical-align: -1px; }
+  .muted { color: #667; }
+  .tag { font-size: 11px; background: #ffe3e3; color: #a11; border-radius: 4px; padding: 0 4px; }
+  #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+           padding: 24px; background: #fff; color: #222; font-size: 16px; z-index: 10; }
+</style>
 <script type="importmap">
 {
   "imports": {
@@ -12,92 +36,191 @@
 }
 </script>
 </head>
-<body style="margin:0">
-<div id="ui" style="position:fixed;top:12px;left:12px;padding:10px 14px;background:rgba(255,255,255,0.85);font-family:sans-serif;border-radius:8px">
-  <label>Water level: <b id="levelText">0.00</b></label><br>
-  <input id="level" type="range" min="0" max="3" step="0.05" value="0" style="width:220px">
-  <div id="stats" style="margin-top:8px;font-size:14px"></div>
-  <div id="scenarios" style="margin-top:10px"></div>
-  <div id="compare" style="margin-top:10px;font-size:13px"></div>
-  <div id="vulnerable" style="margin-top:10px;font-size:13px"></div>
+<body>
+
+<div id="ui">
+  <h1>Flood Risk Visualiser</h1>
+
+  <label>Water level: <b id="levelText">0.0 m</b> <span class="muted">above sea level</span></label>
+  <input id="level" type="range" min="0" max="2.7" step="0.01" value="0" style="width:100%">
+
+  <h2>Scenarios</h2>
+  <div id="scenarios"></div>
+
+  <h2>Current risk</h2>
+  <div id="stats"></div>
+  <div id="legend" class="muted" style="margin-top:4px"></div>
+
+  <h2>Scenario comparison</h2>
+  <div id="compare"></div>
+
+  <h2>Most vulnerable buildings</h2>
+  <div id="vulnerable"></div>
+
+  <p class="muted" style="margin:10px 0 0">Drag to orbit, scroll to zoom, right-drag to pan.
+    Sample data and rainfall figures are for learning, not real flood modelling.</p>
 </div>
+
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-// ---------- Scene, camera, renderer ----------
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x87ceeb);   // sky blue
+/* ======================================================================
+   1. SETTINGS  (edit these for your own map)
+   ====================================================================== */
+const HEIGHTMAP_URL = 'heightmap.png';
+const GRID = 64;                // the image is resampled to GRID x GRID points
 
-const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
-camera.position.set(0, 7, 10);
+const AREA_WIDTH_M = 5000;      // how many metres wide the map is, west to east
+const MIN_ELEV_M   = 0;         // metres above sea level that black stands for
+const MAX_ELEV_M   = 90;        // metres above sea level that white stands for
+const EXAGGERATION = 15;        // 1 = true scale, bigger = taller hills
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setSize(innerWidth, innerHeight);
-document.body.appendChild(renderer.domElement);
-
-const controls = new OrbitControls(camera, renderer.domElement);
-
-// ---------- Elevation data (each number = height at one point) ----------
-// ---------- Real-world scale (edit these for each heightmap) ----------
-const AREA_WIDTH_M = 5000;   // how many metres wide the map is, west to east
-const MIN_ELEV_M   = 0;      // metres above sea level that black stands for
-const MAX_ELEV_M   = 90;     // metres above sea level that white stands for
-const EXAGGERATION = 15;     // 1 = true scale, bigger = taller hills
-
-const WORLD_PER_M = 10 / AREA_WIDTH_M * EXAGGERATION;       // the map is 10 units wide in the 3D scene
+const WORLD_PER_M = 10 / AREA_WIDTH_M * EXAGGERATION;     // the map is 10 units wide in the 3D scene
 const metresToWorld = (m) => (m - MIN_ELEV_M) * WORLD_PER_M;
 const worldToMetres = (y) => y / WORLD_PER_M + MIN_ELEV_M;
 
+// Made-up scenarios for learning. Real flood models use drainage, soil and catchment data.
+const SCENARIOS = [
+  { name: 'Light rain',    rain: '50 mm',  levelM: 25 },
+  { name: 'Heavy rain',    rain: '150 mm', levelM: 50 },
+  { name: 'Extreme storm', rain: '300 mm', levelM: 75 },
+];
+
+const BUILDING_TYPES = {
+  house:    { label: 'House',    size: 0.50, height: 0.50, color: 0xe8dcc8, critical: false },
+  shop:     { label: 'Shop',     size: 0.60, height: 0.55, color: 0xc9d6e8, critical: false },
+  school:   { label: 'School',   size: 0.90, height: 0.60, color: 0xf3e6a8, critical: true  },
+  hospital: { label: 'Hospital', size: 0.80, height: 0.80, color: 0xffffff, critical: true  },
+};
+
+// [type, x, z] in scene units, the map spans -5..5 in both directions
+const BUILDING_SPOTS = [
+  ['hospital',  0.3, -0.9],
+  ['school',   -1.8,  2.2],
+  ['house',     0.4, -3.0],
+  ['house',    -0.8,  0.6],
+  ['house',     3.0, -2.0],   // sits in a bowl on the hillside
+  ['shop',      1.0,  3.4],
+  ['house',     0.2,  1.4],
+  ['house',     3.8,  2.5],
+  ['shop',     -2.4, -0.5],
+  ['house',    -4.0, -3.0],   // high ground
+];
+
+// Risk = share of the building's height that is under water
+const RISK_LEVELS = [
+  { name: 'Safe' },
+  { name: 'Minor',   color: 0xffd23f },   // under 30 %
+  { name: 'Serious', color: 0xff8c1a },   // 30 to 70 %
+  { name: 'Severe',  color: 0xe02424 },   // 70 % or more
+];
+const RISK_SPLIT = [0.3, 0.7];
+const ROAD_COLOR = 0x333333, ROAD_FLOOD_COLOR = 0xff5a36;
+
+/* ======================================================================
+   2. LOAD THE HEIGHTMAP
+   ====================================================================== */
 async function loadHeightmap(url, size) {
   const img = new Image();
   img.src = url;
-  await img.decode();                          // wait until the picture has loaded
+  await img.decode();                                   // wait until the picture has loaded
 
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(img, 0, 0, size, size);        // draw it (this also resizes it to size x size)
-  const pixels = ctx.getImageData(0, 0, size, size).data;   // R,G,B,A for every pixel
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, size, size);                 // draw (and resize) onto a hidden canvas
+  const px = ctx.getImageData(0, 0, size, size).data;   // R,G,B,A for every pixel
 
   const grid = [];
   for (let r = 0; r < size; r++) {
     const row = [];
     for (let c = 0; c < size; c++) {
-      const brightness = pixels[(r * size + c) * 4] / 255;            // 0 (black) to 1 (white)
-      row.push(MIN_ELEV_M + brightness * (MAX_ELEV_M - MIN_ELEV_M));  // elevation in metres
+      const brightness = px[(r * size + c) * 4] / 255;                 // 0 (black) to 1 (white)
+      row.push(MIN_ELEV_M + brightness * (MAX_ELEV_M - MIN_ELEV_M));   // elevation in metres
     }
     grid.push(row);
   }
   return grid;
 }
 
-const data = await loadHeightmap('heightmap.png', 64);
-const N = data.length;                         // 64 points per side
+let data;
+try {
+  data = await loadHeightmap(HEIGHTMAP_URL, GRID);
+} catch (err) {
+  const box = document.createElement('div');
+  box.id = 'error';
+  box.innerHTML = '<div><b>Could not load ' + HEIGHTMAP_URL + '.</b><br><br>' +
+    'Open this page through a web server (VS Code Live Server or GitHub Pages) and keep ' +
+    HEIGHTMAP_URL + ' in the same folder as index.html.<br><br>' +
+    '<span style="color:#888;font-size:13px">' + err + '</span></div>';
+  document.body.appendChild(box);
+  throw err;
+}
+const N = data.length;
+const elev = new Float32Array(N * N);                   // the same data as one flat list, for speed
+for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) elev[r * N + c] = data[r][c];
 
-// ---------- Terrain geometry ----------
-const geometry = new THREE.PlaneGeometry(10, 10, N - 1, N - 1); // 7 divisions = 8 points per side
-geometry.rotateX(-Math.PI / 2);                         // lay it flat
+// ground height (scene units) at any x, z, blending the four nearest points
+function getHeight(x, z) {
+  const gx = Math.min(N - 1, Math.max(0, (x + 5) / 10 * (N - 1)));
+  const gz = Math.min(N - 1, Math.max(0, (z + 5) / 10 * (N - 1)));
+  const x0 = Math.floor(gx), z0 = Math.floor(gz);
+  const x1 = Math.min(x0 + 1, N - 1), z1 = Math.min(z0 + 1, N - 1);
+  const fx = gx - x0, fz = gz - z0;
+  const top = data[z0][x0] + (data[z0][x1] - data[z0][x0]) * fx;
+  const bottom = data[z1][x0] + (data[z1][x1] - data[z1][x0]) * fx;
+  return metresToWorld(top + (bottom - top) * fz);
+}
+
+/* ======================================================================
+   3. SCENE, CAMERA, SKY, LIGHTS
+   ====================================================================== */
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 1000);
+camera.position.set(7.5, 6.5, 9.5);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.8, 0);
+controls.enableDamping = true;
+controls.minDistance = 4;
+controls.maxDistance = 30;
+controls.maxPolarAngle = Math.PI / 2 - 0.03;            // do not go under the ground
+
+scene.background = new THREE.Color(0x87ceeb);   // sky blue
+
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(5, 10, 2);
+scene.add(sun);
+const ambient = new THREE.AmbientLight(0xffffff, 0.4);
+scene.add(ambient);
+
+/* ======================================================================
+   4. TERRAIN
+   ====================================================================== */
+const geometry = new THREE.PlaneGeometry(10, 10, N - 1, N - 1);
+geometry.rotateX(-Math.PI / 2);
 
 const points = geometry.attributes.position;
 for (let i = 0; i < points.count; i++) {
-  const row = Math.floor(i / N);
-  const col = i % N;
-  points.setY(i, metresToWorld(data[row][col]));                 // set each vertex height
+  points.setY(i, metresToWorld(elev[i]));
 }
 
-// ---------- Colour each vertex by height ----------
+const LOW = new THREE.Color(0x2e8b57), HIGH = new THREE.Color(0x8b5a2b);   // green valleys, brown peaks
 const colors = [];
-const low = new THREE.Color(0x2e8b57);                  // green valleys
-const high = new THREE.Color(0x8b5a2b);                 // brown peaks
+const tmpColor = new THREE.Color();
 for (let i = 0; i < points.count; i++) {
-  const t = points.getY(i) / metresToWorld(MAX_ELEV_M);                 // 0 = lowest, 1 = highest
-  const c = low.clone().lerp(high, t);                  // blend between the two colours
-  colors.push(c.r, c.g, c.b);
+  tmpColor.copy(LOW).lerp(HIGH, (elev[i] - MIN_ELEV_M) / (MAX_ELEV_M - MIN_ELEV_M));
+  colors.push(tmpColor.r, tmpColor.g, tmpColor.b);
 }
 geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-
-geometry.computeVertexNormals();                        // which way each surface faces
+geometry.computeVertexNormals();
 
 const terrain = new THREE.Mesh(
   geometry,
@@ -105,76 +228,13 @@ const terrain = new THREE.Mesh(
 );
 scene.add(terrain);
 
-// ---------- Ground height at any (x, z) ----------
-function getHeight(x, z) {
-  // convert world coords (-5..5) into grid coords (0..7)
-  const gx = Math.min(N - 1, Math.max(0, (x + 5) / 10 * (N - 1)));
-  const gz = Math.min(N - 1, Math.max(0, (z + 5) / 10 * (N - 1)));
-  const x0 = Math.floor(gx), z0 = Math.floor(gz);
-  const x1 = Math.min(x0 + 1, N - 1), z1 = Math.min(z0 + 1, N - 1);
-  const fx = gx - x0, fz = gz - z0;          // how far between the points (0..1)
-
-  const h00 = data[z0][x0], h10 = data[z0][x1];
-  const h01 = data[z1][x0], h11 = data[z1][x1];
-
-  const top    = h00 + (h10 - h00) * fx;     // blend along x on the top edge
-  const bottom = h01 + (h11 - h01) * fx;     // blend along x on the bottom edge
-  return metresToWorld(top + (bottom - top) * fz);  // then blend between them, scale like the terrain
-}
-
-// ---------- Buildings ----------
-const buildings = [];                         // we'll need this list in Step 7
-const buildingSpots = [
-  [-0.7, -2.1, 0.5, 0.9],   // x, z, width, height
-  [ 0.7, -0.7, 0.6, 0.6],
-  [ 1.4,  0.7, 0.5, 1.2],
-  [-2.1,  2.1, 0.7, 0.7],
-  [ 2.9,  2.9, 0.6, 1.0],
-  [-3.6, -3.6, 0.5, 0.8],
-];
-
-for (const [x, z, size, h] of buildingSpots) {
-  const geo = new THREE.BoxGeometry(size, h, size);
-  geo.translate(0, h / 2, 0);                 // move origin to the bottom of the box
-  const mesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({ color: 0xdddddd })
-  );
-  mesh.position.set(x, getHeight(x, z) - 0.05, z);  // sink slightly so it never floats
-  scene.add(mesh);
-  mesh.userData.ground = getHeight(x, z);   // remember the ground level here
-  buildings.push(mesh);
-}
-
-// ---------- Road (a chain of small tiles) ----------
-const roadTiles = [];                         // also needed in Step 7
-const start = new THREE.Vector2(-4.5, -4.5);
-const end = new THREE.Vector2(4.5, 4.5);
-const roadLength = start.distanceTo(end);
-const angle = Math.atan2(end.y - start.y, end.x - start.x);
-
-for (let d = 0; d < roadLength; d += 0.3) {
-  const t = d / roadLength;
-  const x = start.x + (end.x - start.x) * t;
-  const z = start.y + (end.y - start.y) * t;
-
-  const tile = new THREE.Mesh(
-    new THREE.BoxGeometry(0.4, 0.04, 0.35),
-    new THREE.MeshStandardMaterial({ color: 0x333333 })
-  );
-  tile.position.set(x, getHeight(x, z) + 0.03, z);
-  tile.rotation.y = -angle;                   // turn the tile to follow the road direction
-  scene.add(tile);
-  tile.userData.ground = getHeight(x, z);
-  roadTiles.push(tile);
-}
-
-// ---------- Water ----------
+/* ======================================================================
+   5. WATER (a shader: waves on the surface, light and glints)
+   ====================================================================== */
 const waterVertex = `
   uniform float uTime;
   varying vec3 vWorldPos;
 
-  // height of the wave at a point, built from three sine waves
   float wave(vec2 p, float t) {
     return sin(p.x * 1.5 + t) * 0.03
          + sin(p.y * 2.0 + t * 1.3) * 0.02
@@ -183,28 +243,26 @@ const waterVertex = `
 
   void main() {
     vec3 pos = position;
-    pos.z += wave(pos.xy, uTime);              // local z becomes "up" after the plane is laid flat
+    pos.z += wave(pos.xy, uTime);                 // local z is "up" once the plane is laid flat
     vec4 world = modelMatrix * vec4(pos, 1.0);
     vWorldPos = world.xyz;
     gl_Position = projectionMatrix * viewMatrix * world;
   }
 `;
-
 const waterFragment = `
   uniform vec3 uColor;
   uniform vec3 uSunDir;
   varying vec3 vWorldPos;
 
   void main() {
-    // surface direction, worked out from how the position changes between neighbouring pixels
     vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    if (dot(n, viewDir) < 0.0) n = -n;         // always face the camera
+    if (dot(n, viewDir) < 0.0) n = -n;
 
     float diffuse = max(dot(n, uSunDir), 0.0) * 0.5 + 0.5;
     vec3 halfDir = normalize(uSunDir + viewDir);
-    float spec = pow(max(dot(n, halfDir), 0.0), 60.0);            // sun glints
-    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);    // more opaque at shallow angles
+    float spec = pow(max(dot(n, halfDir), 0.0), 60.0);
+    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
 
     vec3 color = uColor * diffuse + vec3(spec);
     float alpha = clamp(mix(0.5, 0.9, fresnel) + spec * 0.3, 0.0, 1.0);
@@ -215,90 +273,205 @@ const waterFragment = `
 `;
 
 const water = new THREE.Mesh(
-  new THREE.PlaneGeometry(10, 10, 100, 100),   // many vertices so waves look smooth
+  new THREE.PlaneGeometry(10, 10, 100, 100),
   new THREE.ShaderMaterial({
     vertexShader: waterVertex,
     fragmentShader: waterFragment,
     uniforms: {
       uTime: { value: 0 },
       uColor: { value: new THREE.Color(0x2288ff) },
-      uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() }   // same direction as the sun light
+      uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
     },
     transparent: true,
     side: THREE.DoubleSide,
-    depthWrite: false
+    depthWrite: false,
   })
 );
-water.rotation.x = -Math.PI / 2;   // lay it flat
+water.rotation.x = -Math.PI / 2;
 scene.add(water);
 
-// ---------- Flood check ----------
-const SAFE_BUILDING = new THREE.Color(0xdddddd);
-const SAFE_ROAD = new THREE.Color(0x333333);
-const FLOOD_COLOR = new THREE.Color(0xff2a2a);
+/* ======================================================================
+   6. BUILDINGS AND ROAD
+   ====================================================================== */
+const buildings = [];
+const typeCount = {}, typeTotal = {};
+for (const [t] of BUILDING_SPOTS) typeTotal[t] = (typeTotal[t] || 0) + 1;
 
-function updateFlooding() {
-  let floodedBuildings = 0, floodedRoad = 0;
+function createBuilding(typeKey, x, z) {
+  const T = BUILDING_TYPES[typeKey];
+  typeCount[typeKey] = (typeCount[typeKey] || 0) + 1;
+  const name = T.label + (typeTotal[typeKey] > 1 ? ' ' + typeCount[typeKey] : '');
 
-  for (const b of buildings) {
-    const flooded = waterLevel > b.userData.ground;   // water higher than the ground = flooded
-    b.material.color.copy(flooded ? FLOOD_COLOR : SAFE_BUILDING);
-    if (flooded) floodedBuildings++;
+  const group = new THREE.Group();
+  const wallMat = new THREE.MeshStandardMaterial({ color: T.color });
+  const foundation = 0.3;                                // walls reach below the ground so slopes never show gaps
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(T.size, T.height + foundation, T.size), wallMat);
+  walls.position.y = T.height / 2 - foundation / 2;
+  group.add(walls);
+
+  const extra = 0.05;                                    // (roofs and details come in Step 14)
+
+  const ground = getHeight(x, z);
+  group.position.set(x, ground, z);
+  scene.add(group);
+  group.userData = { name, type: typeKey, label: T.label, critical: T.critical, height: T.height,
+                     topY: ground + T.height + extra, baseColor: T.color, wallMat, x, z, ground,
+                     floodsAtM: Infinity };
+  buildings.push(group);
+}
+for (const [t, x, z] of BUILDING_SPOTS) createBuilding(t, x, z);
+const CRITICAL_TOTAL = buildings.filter(b => b.userData.critical).length;
+
+// road: a chain of small tiles, each one checked for flooding on its own
+const roadTiles = [];
+{
+  const start = new THREE.Vector2(-4.5, -4.5), end = new THREE.Vector2(4.5, 4.5);
+  const len = start.distanceTo(end);
+  const angle = Math.atan2(end.y - start.y, end.x - start.x);
+  for (let d = 0; d < len; d += 0.3) {
+    const t = d / len;
+    const x = start.x + (end.x - start.x) * t, z = start.y + (end.y - start.y) * t;
+    const tile = new THREE.Mesh(
+      new THREE.BoxGeometry(0.4, 0.04, 0.35),
+      new THREE.MeshStandardMaterial({ color: ROAD_COLOR })
+    );
+    const ground = getHeight(x, z);
+    tile.position.set(x, ground + 0.03, z);
+    tile.rotation.y = -angle;
+    tile.userData = { x, z, ground };
+    scene.add(tile);
+    roadTiles.push(tile);
   }
-  for (const t of roadTiles) {
-    const flooded = waterLevel > t.userData.ground;
-    t.material.color.copy(flooded ? FLOOD_COLOR : SAFE_ROAD);
-    if (flooded) floodedRoad++;
-  }
-
-  document.getElementById('stats').innerHTML =
-    'Buildings flooded: <b>' + floodedBuildings + ' / ' + buildings.length + '</b><br>' +
-    'Road tiles flooded: <b>' + floodedRoad + ' / ' + roadTiles.length + '</b>';
 }
 
-let waterLevel = 0;
-function setWaterLevel(h) {
-  waterLevel = h;
-  water.position.y = h;            // move the whole plane up or down
-  updateFlooding();                // recheck every building and road tile
-  document.getElementById('level').value = h;   // keep the slider in step
-  document.getElementById('levelText').textContent = worldToMetres(h).toFixed(1) + ' m';
-}
-const slider = document.getElementById('level');
-slider.max = metresToWorld(MAX_ELEV_M);        // slider now spans the whole height range
-slider.step = slider.max / 200;
-setWaterLevel(0);
-
-document.getElementById('level').addEventListener('input', (e) => {
-  targetLevel = parseFloat(e.target.value);   // stop any scenario animation
-  setWaterLevel(targetLevel);
+// orange cones above the most vulnerable buildings
+const markers = [0, 1, 2].map(() => {
+  const m = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 8), new THREE.MeshStandardMaterial({ color: 0xffa500 }));
+  m.rotation.x = Math.PI;
+  m.visible = false;
+  scene.add(m);
+  return m;
 });
 
-// ---------- Scenarios ----------
-// The rainfall figures and water levels are made up for learning, not real hydrology.
-const scenarios = [
-  { name: 'Light rain',    rain: '50 mm',  level: metresToWorld(25) },
-  { name: 'Heavy rain',    rain: '150 mm', level: metresToWorld(50) },
-  { name: 'Extreme storm', rain: '300 mm', level: metresToWorld(75) },
-];
+/* ======================================================================
+   7. FLOOD LOGIC
+   ====================================================================== */
+let waterLevel = 0;            // scene units
+let targetLevel = 0;           // where the water is heading
 
-let targetLevel = 0;                           // where the water is heading
+// a place floods when the water surface is higher than the ground there
+const isFlooded = (ground, level) => level > ground;
 
-// count what would flood at a given level, without moving the water
-function countFlooded(level) {
+function riskOf(b, level) {
+  const u = b.userData;
+  if (!isFlooded(u.ground, level)) return 0;
+  const share = (level - u.ground) / u.height;
+  return share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
+}
+
+function evaluate(level) {
   return {
-    buildings: buildings.filter(b => level > b.userData.ground).length,
-    road: roadTiles.filter(t => level > t.userData.ground).length,
+    bRisk: buildings.map(b => riskOf(b, level)),
+    rFlooded: roadTiles.map(t => isFlooded(t.userData.ground, level)),
   };
 }
 
-// scenario buttons
+function summarise(ev) {
+  const counts = [0, 0, 0, 0];
+  let critical = 0;
+  ev.bRisk.forEach((r, i) => { counts[r]++; if (r > 0 && buildings[i].userData.critical) critical++; });
+  return { counts, flooded: counts[1] + counts[2] + counts[3], critical, road: ev.rFlooded.filter(Boolean).length };
+}
+
+const css = (hex) => '#' + hex.toString(16).padStart(6, '0');
+const chip = (hex) => '<span class="swatch" style="background:' + css(hex) + '"></span>';
+
+function updateFlooding() {
+  const ev = evaluate(waterLevel);
+  buildings.forEach((b, i) => {
+    const r = ev.bRisk[i];
+    b.userData.wallMat.color.setHex(r ? RISK_LEVELS[r].color : b.userData.baseColor);
+  });
+  roadTiles.forEach((t, i) => t.material.color.setHex(ev.rFlooded[i] ? ROAD_FLOOD_COLOR : ROAD_COLOR));
+
+  const s = summarise(ev);
+  document.getElementById('stats').innerHTML =
+    '<div>Buildings flooded: <b>' + s.flooded + ' / ' + buildings.length + '</b></div>' +
+    '<div>' + [1, 2, 3].map(k => chip(RISK_LEVELS[k].color) + RISK_LEVELS[k].name + ' <b>' + s.counts[k] + '</b>').join(' &nbsp; ') + '</div>' +
+    '<div>Critical facilities flooded: <b>' + s.critical + ' / ' + CRITICAL_TOTAL + '</b></div>' +
+    '<div>Road tiles flooded: <b>' + s.road + ' / ' + roadTiles.length + '</b></div>';
+}
+
+const slider = document.getElementById('level');
+slider.max = metresToWorld(MAX_ELEV_M);
+slider.step = slider.max / 200;
+
+function setWaterLevel(h) {
+  waterLevel = h;
+  water.position.y = h;
+  slider.value = h;
+  document.getElementById('levelText').textContent = worldToMetres(h).toFixed(1) + ' m';
+  updateFlooding();
+}
+
+function stepWater() {
+  const diff = targetLevel - waterLevel;
+  if (Math.abs(diff) > 0.002) setWaterLevel(waterLevel + diff * 0.04);
+  else if (diff !== 0) setWaterLevel(targetLevel);
+}
+
+// the lowest water level (in metres) at which each building floods
+function computeThresholds() {
+  for (const b of buildings) {
+    b.userData.floodsAtM = Math.floor(worldToMetres(b.userData.ground) * 2) / 2 + 0.5;   // to the next half metre
+  }
+}
+
+function refreshAnalysis() {
+  computeThresholds();
+
+  // scenario comparison table
+  let rows = '';
+  for (const sc of SCENARIOS) {
+    const s = summarise(evaluate(metresToWorld(sc.levelM)));
+    rows += '<tr><td>' + sc.name + '<br><span class="muted">' + sc.rain + ', ' + sc.levelM + ' m</span></td>' +
+      '<td>' + s.flooded + '/' + buildings.length + '</td><td>' + s.counts[3] + '</td>' +
+      '<td>' + s.critical + '/' + CRITICAL_TOTAL + '</td><td>' + s.road + '/' + roadTiles.length + '</td></tr>';
+  }
+  document.getElementById('compare').innerHTML =
+    '<table><tr><th>Scenario</th><th>Flooded</th><th>Severe</th><th>Critical</th><th>Road</th></tr>' + rows + '</table>';
+
+  // most vulnerable list + cones
+  const ranked = [...buildings].sort((a, b) => a.userData.floodsAtM - b.userData.floodsAtM);
+  let html = '<ol>';
+  for (const b of ranked.slice(0, 5)) {
+    const u = b.userData;
+    const first = SCENARIOS.find(sc => u.floodsAtM <= sc.levelM);
+    html += '<li><b>' + u.name + '</b> ' + (u.critical ? '<span class="tag">critical</span> ' : '') +
+      '<br><span class="muted">' + (u.floodsAtM === Infinity ? 'does not flood on this map'
+        : 'floods at ' + u.floodsAtM.toFixed(1) + ' m' + (first ? ', first in ' + first.name : ', above all scenarios')) +
+      '</span></li>';
+  }
+  document.getElementById('vulnerable').innerHTML = html + '</ol>';
+  markers.forEach((m, i) => {
+    const b = ranked[i];
+    m.visible = b.userData.floodsAtM !== Infinity;
+    if (m.visible) m.position.set(b.userData.x, b.userData.topY + 0.3, b.userData.z);
+  });
+
+  updateFlooding();
+}
+
+/* ======================================================================
+   8. BUTTONS AND CONTROLS
+   ====================================================================== */
 const scenarioBox = document.getElementById('scenarios');
-for (const sc of scenarios) {
+for (const sc of SCENARIOS) {
   const btn = document.createElement('button');
   btn.textContent = sc.name;
-  btn.style.marginRight = '6px';
-  btn.onclick = () => { targetLevel = sc.level; };   // the loop eases the water there
+  btn.onclick = () => {
+    targetLevel = metresToWorld(sc.levelM);
+  };
   scenarioBox.appendChild(btn);
 }
 const resetBtn = document.createElement('button');
@@ -306,68 +479,34 @@ resetBtn.textContent = 'Reset';
 resetBtn.onclick = () => { targetLevel = 0; };
 scenarioBox.appendChild(resetBtn);
 
-// comparison table
-let rows = '';
-for (const sc of scenarios) {
-  const c = countFlooded(sc.level);
-  rows += '<tr><td>' + sc.name + ' (' + sc.rain + ')</td><td>' + c.buildings + '/' + buildings.length +
-          '</td><td>' + c.road + '/' + roadTiles.length + '</td></tr>';
-}
-document.getElementById('compare').innerHTML =
-  '<b>Scenario comparison</b><table cellpadding="3">' +
-  '<tr><th align="left">Scenario</th><th>Buildings</th><th>Road</th></tr>' + rows + '</table>';
-
-// ---------- Most vulnerable buildings ----------
-buildings.forEach((b, i) => { b.userData.name = 'Building ' + (i + 1); });
-
-const ranked = [...buildings].sort((a, b) => a.userData.ground - b.userData.ground); // lowest ground first
-const mostVulnerable = ranked.slice(0, 3);
-
-let listHtml = '<b>Most vulnerable</b><ol style="margin:4px 0 0 18px;padding:0">';
-for (const b of mostVulnerable) {
-  const first = scenarios.find(sc => sc.level > b.userData.ground);
-  listHtml += '<li>' + b.userData.name + ': floods at ' + worldToMetres(b.userData.ground).toFixed(1) + ' m' +
-              ' (' + (first ? 'first in ' + first.name : 'safe in all scenarios') + ')</li>';
-
-  // orange cone floating above the building
-  const marker = new THREE.Mesh(
-    new THREE.ConeGeometry(0.12, 0.3, 8),
-    new THREE.MeshStandardMaterial({ color: 0xffa500 })
-  );
-  marker.rotation.x = Math.PI;                 // point downwards
-  marker.position.set(
-    b.position.x,
-    b.position.y + b.geometry.parameters.height + 0.35,
-    b.position.z
-  );
-  scene.add(marker);
-}
-document.getElementById('vulnerable').innerHTML = listHtml + '</ol>';
-
-// ease the water toward the target level (called every frame)
-function stepWater() {
-  const diff = targetLevel - waterLevel;
-  if (Math.abs(diff) > 0.002) setWaterLevel(waterLevel + diff * 0.04);
-  else if (diff !== 0) setWaterLevel(targetLevel);
-}
-
-// ---------- Lights ----------
-const sun = new THREE.DirectionalLight(0xffffff, 2);
-sun.position.set(5, 10, 2);
-scene.add(sun);
-scene.add(new THREE.AmbientLight(0xffffff, 0.4));       // soft fill light
-
-// ---------- Keep it sharp when the window resizes ----------
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
+slider.addEventListener('input', (e) => {
+  targetLevel = parseFloat(e.target.value);             // dragging the slider takes over from a scenario
+  setWaterLevel(targetLevel);
 });
 
-// ---------- Animation loop ----------
+document.getElementById('legend').textContent =
+  'Risk = share of the building height under water: minor under 30 %, serious 30 to 70 %, severe 70 % or more.';
+
+// keep the 3D view clear of the control panel on wide screens by sliding the picture to the right
+function updateLayout() {
+  camera.aspect = innerWidth / innerHeight;
+  if (innerWidth > 900) camera.setViewOffset(innerWidth, innerHeight, -165, 0, innerWidth, innerHeight);
+  else camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+updateLayout();
+addEventListener('resize', updateLayout);
+
+/* ======================================================================
+   9. ANIMATION LOOP
+   ====================================================================== */
+refreshAnalysis();
+setWaterLevel(0);
+
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  water.material.uniforms.uTime.value = clock.getElapsedTime();   // feeds the shader
+  water.material.uniforms.uTime.value = clock.getElapsedTime();
   stepWater();
   controls.update();
   renderer.render(scene, camera);
