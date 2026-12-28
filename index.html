@@ -39,6 +39,16 @@ document.body.appendChild(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 
 // ---------- Elevation data (each number = height at one point) ----------
+// ---------- Real-world scale (edit these for each heightmap) ----------
+const AREA_WIDTH_M = 5000;   // how many metres wide the map is, west to east
+const MIN_ELEV_M   = 0;      // metres above sea level that black stands for
+const MAX_ELEV_M   = 90;     // metres above sea level that white stands for
+const EXAGGERATION = 15;     // 1 = true scale, bigger = taller hills
+
+const WORLD_PER_M = 10 / AREA_WIDTH_M * EXAGGERATION;       // the map is 10 units wide in the 3D scene
+const metresToWorld = (m) => (m - MIN_ELEV_M) * WORLD_PER_M;
+const worldToMetres = (y) => y / WORLD_PER_M + MIN_ELEV_M;
+
 async function loadHeightmap(url, size) {
   const img = new Image();
   img.src = url;
@@ -54,8 +64,8 @@ async function loadHeightmap(url, size) {
   for (let r = 0; r < size; r++) {
     const row = [];
     for (let c = 0; c < size; c++) {
-      const red = pixels[(r * size + c) * 4];  // grey image, so red = brightness
-      row.push(red / 255 * 9);                 // brightness 0..255 becomes height 0..9
+      const brightness = pixels[(r * size + c) * 4] / 255;            // 0 (black) to 1 (white)
+      row.push(MIN_ELEV_M + brightness * (MAX_ELEV_M - MIN_ELEV_M));  // elevation in metres
     }
     grid.push(row);
   }
@@ -73,7 +83,7 @@ const points = geometry.attributes.position;
 for (let i = 0; i < points.count; i++) {
   const row = Math.floor(i / N);
   const col = i % N;
-  points.setY(i, data[row][col] * 0.3);                 // set each vertex height
+  points.setY(i, metresToWorld(data[row][col]));                 // set each vertex height
 }
 
 // ---------- Colour each vertex by height ----------
@@ -81,7 +91,7 @@ const colors = [];
 const low = new THREE.Color(0x2e8b57);                  // green valleys
 const high = new THREE.Color(0x8b5a2b);                 // brown peaks
 for (let i = 0; i < points.count; i++) {
-  const t = points.getY(i) / (9 * 0.3);                 // 0 = lowest, 1 = highest
+  const t = points.getY(i) / metresToWorld(MAX_ELEV_M);                 // 0 = lowest, 1 = highest
   const c = low.clone().lerp(high, t);                  // blend between the two colours
   colors.push(c.r, c.g, c.b);
 }
@@ -109,7 +119,7 @@ function getHeight(x, z) {
 
   const top    = h00 + (h10 - h00) * fx;     // blend along x on the top edge
   const bottom = h01 + (h11 - h01) * fx;     // blend along x on the bottom edge
-  return (top + (bottom - top) * fz) * 0.3;  // then blend between them, scale like the terrain
+  return metresToWorld(top + (bottom - top) * fz);  // then blend between them, scale like the terrain
 }
 
 // ---------- Buildings ----------
@@ -252,8 +262,11 @@ function setWaterLevel(h) {
   water.position.y = h;            // move the whole plane up or down
   updateFlooding();                // recheck every building and road tile
   document.getElementById('level').value = h;   // keep the slider in step
-  document.getElementById('levelText').textContent = h.toFixed(2);
+  document.getElementById('levelText').textContent = worldToMetres(h).toFixed(1) + ' m';
 }
+const slider = document.getElementById('level');
+slider.max = metresToWorld(MAX_ELEV_M);        // slider now spans the whole height range
+slider.step = slider.max / 200;
 setWaterLevel(0);
 
 document.getElementById('level').addEventListener('input', (e) => {
@@ -264,9 +277,9 @@ document.getElementById('level').addEventListener('input', (e) => {
 // ---------- Scenarios ----------
 // The rainfall figures and water levels are made up for learning, not real hydrology.
 const scenarios = [
-  { name: 'Light rain',    rain: '50 mm',  level: 0.8 },
-  { name: 'Heavy rain',    rain: '150 mm', level: 1.6 },
-  { name: 'Extreme storm', rain: '300 mm', level: 2.4 },
+  { name: 'Light rain',    rain: '50 mm',  level: metresToWorld(25) },
+  { name: 'Heavy rain',    rain: '150 mm', level: metresToWorld(50) },
+  { name: 'Extreme storm', rain: '300 mm', level: metresToWorld(75) },
 ];
 
 let targetLevel = 0;                           // where the water is heading
@@ -313,7 +326,7 @@ const mostVulnerable = ranked.slice(0, 3);
 let listHtml = '<b>Most vulnerable</b><ol style="margin:4px 0 0 18px;padding:0">';
 for (const b of mostVulnerable) {
   const first = scenarios.find(sc => sc.level > b.userData.ground);
-  listHtml += '<li>' + b.userData.name + ': floods at level ' + b.userData.ground.toFixed(2) +
+  listHtml += '<li>' + b.userData.name + ': floods at ' + worldToMetres(b.userData.ground).toFixed(1) + ' m' +
               ' (' + (first ? 'first in ' + first.name : 'safe in all scenarios') + ')</li>';
 
   // orange cone floating above the building
