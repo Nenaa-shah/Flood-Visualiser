@@ -16,6 +16,7 @@
 <div id="ui" style="position:fixed;top:12px;left:12px;padding:10px 14px;background:rgba(255,255,255,0.85);font-family:sans-serif;border-radius:8px">
   <label>Water level: <b id="levelText">0.00</b></label><br>
   <input id="level" type="range" min="0" max="3" step="0.05" value="0" style="width:220px">
+  <div id="stats" style="margin-top:8px;font-size:14px"></div>
 </div>
 <script type="module">
 import * as THREE from 'three';
@@ -113,6 +114,7 @@ for (const [x, z, size, h] of buildingSpots) {
   );
   mesh.position.set(x, getHeight(x, z) - 0.05, z);  // sink slightly so it never floats
   scene.add(mesh);
+  mesh.userData.ground = getHeight(x, z);   // remember the ground level here
   buildings.push(mesh);
 }
 
@@ -135,6 +137,7 @@ for (let d = 0; d < roadLength; d += 0.3) {
   tile.position.set(x, getHeight(x, z) + 0.03, z);
   tile.rotation.y = -angle;                   // turn the tile to follow the road direction
   scene.add(tile);
+  tile.userData.ground = getHeight(x, z);
   roadTiles.push(tile);
 }
 
@@ -152,10 +155,35 @@ const water = new THREE.Mesh(
 water.rotation.x = -Math.PI / 2;   // lay it flat
 scene.add(water);
 
+// ---------- Flood check ----------
+const SAFE_BUILDING = new THREE.Color(0xdddddd);
+const SAFE_ROAD = new THREE.Color(0x333333);
+const FLOOD_COLOR = new THREE.Color(0xff2a2a);
+
+function updateFlooding() {
+  let floodedBuildings = 0, floodedRoad = 0;
+
+  for (const b of buildings) {
+    const flooded = waterLevel > b.userData.ground;   // water higher than the ground = flooded
+    b.material.color.copy(flooded ? FLOOD_COLOR : SAFE_BUILDING);
+    if (flooded) floodedBuildings++;
+  }
+  for (const t of roadTiles) {
+    const flooded = waterLevel > t.userData.ground;
+    t.material.color.copy(flooded ? FLOOD_COLOR : SAFE_ROAD);
+    if (flooded) floodedRoad++;
+  }
+
+  document.getElementById('stats').innerHTML =
+    'Buildings flooded: <b>' + floodedBuildings + ' / ' + buildings.length + '</b><br>' +
+    'Road tiles flooded: <b>' + floodedRoad + ' / ' + roadTiles.length + '</b>';
+}
+
 let waterLevel = 0;
 function setWaterLevel(h) {
   waterLevel = h;
   water.position.y = h;            // move the whole plane up or down
+  updateFlooding();                // recheck every building and road tile
   document.getElementById('levelText').textContent = h.toFixed(2);
 }
 setWaterLevel(0);
