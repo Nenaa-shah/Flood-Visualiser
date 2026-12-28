@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Step 3: elevation data and lighting</title></head>
+<body style="margin:0">
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const scene = new THREE.Scene();   // the world
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer();
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// each number is the height at one point (a valley runs down the middle)
+const data = [
+  [9,8,6,3,2,5,7,9],
+  [8,7,5,2,1,4,6,8],
+  [7,6,4,1,1,3,6,7],
+  [7,5,3,1,2,4,5,7],
+  [6,5,2,1,3,4,6,8],
+  [6,4,1,1,3,5,7,8],
+  [5,3,1,2,4,6,7,9],
+  [5,2,1,3,5,6,8,9]
+];
+
+const geometry = new THREE.PlaneGeometry(10, 10, 7, 7); // 7 divisions = 8 points
+geometry.rotateX(-Math.PI / 2);
+
+const points = geometry.attributes.position;
+for (let i = 0; i < points.count; i++) {
+  const row = Math.floor(i / 8);
+  const col = i % 8;
+  points.setY(i, data[row][col] * 0.3);
+}
+geometry.computeVertexNormals(); // which way each surface faces
+
+const terrain = new THREE.Mesh(
+  geometry,
+  new THREE.MeshStandardMaterial({ color: 0x66cc66, flatShading: true })
+);
+scene.add(terrain);
+
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(5, 10, 2);
+scene.add(sun);
+scene.add(new THREE.AmbientLight(0xffffff, 0.4)); // soft fill light
+
+camera.position.set(0, 7, 10);
+camera.lookAt(0, 0, 0);
+
+renderer.setAnimationLoop(() => {
+  terrain.rotation.y += 0.003;
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
