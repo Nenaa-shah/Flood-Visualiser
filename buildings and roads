@@ -72,6 +72,68 @@ const terrain = new THREE.Mesh(
 );
 scene.add(terrain);
 
+// ---------- Ground height at any (x, z) ----------
+function getHeight(x, z) {
+  // convert world coords (-5..5) into grid coords (0..7)
+  const gx = Math.min(7, Math.max(0, (x + 5) / 10 * 7));
+  const gz = Math.min(7, Math.max(0, (z + 5) / 10 * 7));
+  const x0 = Math.floor(gx), z0 = Math.floor(gz);
+  const x1 = Math.min(x0 + 1, 7), z1 = Math.min(z0 + 1, 7);
+  const fx = gx - x0, fz = gz - z0;          // how far between the points (0..1)
+
+  const h00 = data[z0][x0], h10 = data[z0][x1];
+  const h01 = data[z1][x0], h11 = data[z1][x1];
+
+  const top    = h00 + (h10 - h00) * fx;     // blend along x on the top edge
+  const bottom = h01 + (h11 - h01) * fx;     // blend along x on the bottom edge
+  return (top + (bottom - top) * fz) * 0.3;  // then blend between them, scale like the terrain
+}
+
+// ---------- Buildings ----------
+const buildings = [];                         // we'll need this list in Step 7
+const buildingSpots = [
+  [-0.7, -2.1, 0.5, 0.9],   // x, z, width, height
+  [ 0.7, -0.7, 0.6, 0.6],
+  [ 1.4,  0.7, 0.5, 1.2],
+  [-2.1,  2.1, 0.7, 0.7],
+  [ 2.9,  2.9, 0.6, 1.0],
+  [-3.6, -3.6, 0.5, 0.8],
+];
+
+for (const [x, z, size, h] of buildingSpots) {
+  const geo = new THREE.BoxGeometry(size, h, size);
+  geo.translate(0, h / 2, 0);                 // move origin to the bottom of the box
+  const mesh = new THREE.Mesh(
+    geo,
+    new THREE.MeshStandardMaterial({ color: 0xdddddd })
+  );
+  mesh.position.set(x, getHeight(x, z) - 0.05, z);  // sink slightly so it never floats
+  scene.add(mesh);
+  buildings.push(mesh);
+}
+
+// ---------- Road (a chain of small tiles) ----------
+const roadTiles = [];                         // also needed in Step 7
+const start = new THREE.Vector2(-4.5, -4.5);
+const end = new THREE.Vector2(4.5, 4.5);
+const roadLength = start.distanceTo(end);
+const angle = Math.atan2(end.y - start.y, end.x - start.x);
+
+for (let d = 0; d < roadLength; d += 0.3) {
+  const t = d / roadLength;
+  const x = start.x + (end.x - start.x) * t;
+  const z = start.y + (end.y - start.y) * t;
+
+  const tile = new THREE.Mesh(
+    new THREE.BoxGeometry(0.4, 0.04, 0.35),
+    new THREE.MeshStandardMaterial({ color: 0x333333 })
+  );
+  tile.position.set(x, getHeight(x, z) + 0.03, z);
+  tile.rotation.y = -angle;                   // turn the tile to follow the road direction
+  scene.add(tile);
+  roadTiles.push(tile);
+}
+
 // ---------- Lights ----------
 const sun = new THREE.DirectionalLight(0xffffff, 2);
 sun.position.set(5, 10, 2);
