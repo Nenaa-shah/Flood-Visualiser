@@ -85,9 +85,9 @@ const worldToMetres = (y) => y / WORLD_PER_M + MIN_ELEV_M;
 
 // Made-up scenarios for learning. Real flood models use drainage, soil and catchment data.
 const SCENARIOS = [
-  { name: 'Light rain',    rain: '50 mm',  levelM: 25 },
-  { name: 'Heavy rain',    rain: '150 mm', levelM: 50 },
-  { name: 'Extreme storm', rain: '300 mm', levelM: 75 },
+  { name: 'Light rain',    rain: '50 mm',  levelM: 25, storm: 0.4,  drops: 600  },
+  { name: 'Heavy rain',    rain: '150 mm', levelM: 50, storm: 0.75, drops: 1800 },
+  { name: 'Extreme storm', rain: '300 mm', levelM: 75, storm: 1.0,  drops: 3600 },
 ];
 
 const BUILDING_TYPES = {
@@ -203,7 +203,34 @@ controls.minDistance = 4;
 controls.maxDistance = 30;
 controls.maxPolarAngle = Math.PI / 2 - 0.03;            // do not go under the ground
 
-scene.background = new THREE.Color(0x87ceeb);   // sky blue
+// sky: a big sphere seen from inside, blended from a horizon colour to a top colour
+const SKY_SUNNY = { top: new THREE.Color(0x3a8dde), bottom: new THREE.Color(0xcfe8ff) };
+const SKY_STORM = { top: new THREE.Color(0x353d49), bottom: new THREE.Color(0x8d99a6) };
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(400, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: { uTop: { value: SKY_SUNNY.top.clone() }, uBottom: { value: SKY_SUNNY.bottom.clone() } },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 uTop;
+      uniform vec3 uBottom;
+      varying vec3 vDir;
+      void main() {
+        float t = smoothstep(-0.05, 0.6, vDir.y);
+        gl_FragColor = vec4(mix(uBottom, uTop, t), 1.0);
+        #include <colorspace_fragment>
+      }`
+  })
+);
+sky.renderOrder = -1;
+sky.frustumCulled = false;
+scene.add(sky);
 
 const sun = new THREE.DirectionalLight(0xffffff, 2);
 sun.position.set(5, 10, 2);
@@ -473,11 +500,35 @@ const markers = [0, 1, 2].map(() => {
 });
 
 /* ======================================================================
-   7. FLOOD LOGIC
+   7. RAIN
+   ====================================================================== */
+const MAX_DROPS = 4000, RAIN_TOP = 7;
+const dropX = new Float32Array(MAX_DROPS), dropY = new Float32Array(MAX_DROPS), dropZ = new Float32Array(MAX_DROPS);
+function resetDrop(i, anyHeight) {
+  dropX[i] = (Math.random() - 0.5) * 13;
+  dropZ[i] = (Math.random() - 0.5) * 13;
+  dropY[i] = anyHeight ? Math.random() * RAIN_TOP : RAIN_TOP;
+}
+for (let i = 0; i < MAX_DROPS; i++) resetDrop(i, true);
+const rainPos = new Float32Array(MAX_DROPS * 6);        // each drop is a short line: 2 points x 3 numbers
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+rainGeo.setDrawRange(0, 0);
+const rain = new THREE.LineSegments(
+  rainGeo,
+  new THREE.LineBasicMaterial({ color: 0xb8d4ff, transparent: true, opacity: 0.55, depthWrite: false })
+);
+rain.frustumCulled = false;
+rain.visible = false;
+scene.add(rain);
+
+/* ======================================================================
+   8. FLOOD LOGIC
    ====================================================================== */
 let flowMode = true;
 let waterLevel = 0;            // scene units
 let targetLevel = 0;           // where the water is heading
+let rainTarget = 0, rainCount = 0, stormTarget = 0, storm = 0;
 
 // Which grid cells have water at this level (in metres)?
 //  flow mode: water starts at the map edge and spreads to neighbours that are lower than the level
@@ -615,7 +666,7 @@ function refreshAnalysis() {
 }
 
 /* ======================================================================
-   8. BUTTONS AND CONTROLS
+   9. BUTTONS AND CONTROLS
    ====================================================================== */
 const scenarioBox = document.getElementById('scenarios');
 for (const sc of SCENARIOS) {
@@ -623,16 +674,19 @@ for (const sc of SCENARIOS) {
   btn.textContent = sc.name;
   btn.onclick = () => {
     targetLevel = metresToWorld(sc.levelM);
+    rainTarget = sc.drops;
+    stormTarget = sc.storm;
   };
   scenarioBox.appendChild(btn);
 }
 const resetBtn = document.createElement('button');
 resetBtn.textContent = 'Reset';
-resetBtn.onclick = () => { targetLevel = 0; };
+resetBtn.onclick = () => { targetLevel = 0; rainTarget = 0; stormTarget = 0; };
 scenarioBox.appendChild(resetBtn);
 
 slider.addEventListener('input', (e) => {
   targetLevel = parseFloat(e.target.value);             // dragging the slider takes over from a scenario
+  rainTarget = 0; stormTarget = 0;
   setWaterLevel(targetLevel);
 });
 document.getElementById('flow').addEventListener('change', (e) => {
@@ -655,15 +709,39 @@ updateLayout();
 addEventListener('resize', updateLayout);
 
 /* ======================================================================
-   9. ANIMATION LOOP
+   10. ANIMATION LOOP
    ====================================================================== */
+function stepWeather(dt) {
+  storm += (stormTarget - storm) * Math.min(1, dt * 1.5);
+  sky.material.uniforms.uTop.value.lerpColors(SKY_SUNNY.top, SKY_STORM.top, storm);
+  sky.material.uniforms.uBottom.value.lerpColors(SKY_SUNNY.bottom, SKY_STORM.bottom, storm);
+  sun.intensity = 2 - 1.1 * storm;
+  ambient.intensity = 0.4 + 0.1 * storm;
+
+  rainCount += (rainTarget - rainCount) * Math.min(1, dt * 2);
+  const n = Math.min(MAX_DROPS, Math.round(rainCount));
+  rain.visible = n > 5;
+  if (!rain.visible) return;
+  for (let i = 0; i < n; i++) {
+    dropY[i] -= 10 * dt;
+    if (dropY[i] < getHeight(dropX[i], dropZ[i])) resetDrop(i, false);   // raindrops stop at the ground
+    const k = i * 6;
+    rainPos[k] = dropX[i];        rainPos[k + 1] = dropY[i];         rainPos[k + 2] = dropZ[i];
+    rainPos[k + 3] = dropX[i] + 0.03; rainPos[k + 4] = dropY[i] + 0.35; rainPos[k + 5] = dropZ[i];
+  }
+  rainGeo.attributes.position.needsUpdate = true;
+  rainGeo.setDrawRange(0, n * 2);
+}
+
 refreshAnalysis();
 setWaterLevel(0);
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  water.material.uniforms.uTime.value = clock.getElapsedTime();
+  const dt = Math.min(clock.getDelta(), 0.05);
+  water.material.uniforms.uTime.value = clock.elapsedTime;
   stepWater();
+  stepWeather(dt);
   controls.update();
   renderer.render(scene, camera);
 });
