@@ -60,6 +60,9 @@
   <h2>Most vulnerable buildings</h2>
   <div id="vulnerable"></div>
 
+  <h2>Report</h2>
+  <button id="csvBtn">Download CSV</button><button id="reportBtn">Download report</button>
+
   <p class="muted" style="margin:10px 0 0">Drag to orbit, scroll to zoom, right-drag to pan.
     Sample data and rainfall figures are for learning, not real flood modelling.</p>
 </div>
@@ -666,7 +669,87 @@ function refreshAnalysis() {
 }
 
 /* ======================================================================
-   9. BUTTONS AND CONTROLS
+   9. EXPORT (CSV and a report you can print to PDF)
+   ====================================================================== */
+function download(filename, text, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const csvCell = (v) => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+const esc = (s) => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+function scenarioEvaluations() {
+  return SCENARIOS.map(sc => evaluate(metresToWorld(sc.levelM), new Uint8Array(N * N)));
+}
+
+function buildCsv() {
+  const evs = scenarioEvaluations();
+  const now = evaluate(waterLevel, new Uint8Array(N * N));
+  const nowM = worldToMetres(waterLevel).toFixed(1);
+  const rows = [[
+    'Building', 'Type', 'Critical', 'Ground elevation (m)', 'Floods at water level (m)',
+    ...SCENARIOS.map(sc => sc.name + ' (' + sc.levelM + ' m) risk'), 'Current water level ' + nowM + ' m risk',
+  ]];
+  buildings.forEach((b, i) => {
+    const u = b.userData;
+    rows.push([
+      u.name, u.label, u.critical ? 'yes' : 'no', worldToMetres(u.ground).toFixed(1),
+      u.floodsAtM === Infinity ? 'never' : u.floodsAtM.toFixed(1),
+      ...evs.map(ev => RISK_LEVELS[ev.bRisk[i]].name), RISK_LEVELS[now.bRisk[i]].name,
+    ]);
+  });
+  return rows.map(r => r.map(csvCell).join(',')).join('\n');
+}
+
+function buildReport() {
+  renderer.render(scene, camera);                                   // draw once so the screenshot is fresh
+  const shot = renderer.domElement.toDataURL('image/jpeg', 0.85);
+  const evs = scenarioEvaluations();
+  const nowEv = evaluate(waterLevel, new Uint8Array(N * N));
+  const now = summarise(nowEv);
+  const nowM = worldToMetres(waterLevel).toFixed(1);
+
+  const scenRows = SCENARIOS.map((sc, i) => {
+    const s = summarise(evs[i]);
+    return '<tr><td>' + esc(sc.name) + '</td><td>' + esc(sc.rain) + '</td><td>' + sc.levelM + ' m</td><td>' +
+      s.flooded + ' / ' + buildings.length + '</td><td>' + s.counts[3] + '</td><td>' + s.critical + ' / ' + CRITICAL_TOTAL +
+      '</td><td>' + s.road + ' / ' + roadTiles.length + '</td></tr>';
+  }).join('');
+
+  const ranked = [...buildings].map((b, i) => ({ b, i })).sort((p, q) => p.b.userData.floodsAtM - q.b.userData.floodsAtM);
+  const bRows = ranked.map(({ b, i }) => {
+    const u = b.userData;
+    return '<tr><td>' + esc(u.name) + (u.critical ? ' (critical)' : '') + '</td><td>' + worldToMetres(u.ground).toFixed(1) +
+      ' m</td><td>' + (u.floodsAtM === Infinity ? 'never' : u.floodsAtM.toFixed(1) + ' m') + '</td>' +
+      evs.map(ev => '<td>' + RISK_LEVELS[ev.bRisk[i]].name + '</td>').join('') + '</tr>';
+  }).join('');
+
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Flood risk report</title><style>' +
+    'body{font-family:system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#222;line-height:1.45}' +
+    'table{border-collapse:collapse;width:100%;margin:8px 0 18px;font-size:14px}th,td{border:1px solid #ccd;padding:5px 8px;text-align:left}' +
+    'th{background:#eef1f8}img{max-width:100%;border:1px solid #ccd;border-radius:6px}.note{background:#fff7e0;padding:10px 12px;border-radius:6px}' +
+    '@media print{.note{border:1px solid #999}}</style></' + 'head><body>' +
+    '<h1>Flood risk report</h1><p>Generated ' + esc(new Date().toLocaleString()) + '. Flow mode: <b>' + (flowMode ? 'on' : 'off') + '</b>.</p>' +
+    '<h2>View at ' + nowM + ' m water level</h2><img src="' + shot + '" alt="3D view of the flooded area">' +
+    '<p>At this level <b>' + now.flooded + ' of ' + buildings.length + '</b> buildings are flooded (' + now.counts[3] + ' severe), ' +
+    '<b>' + now.critical + ' of ' + CRITICAL_TOTAL + '</b> critical facilities are affected and <b>' + now.road + ' of ' + roadTiles.length +
+    '</b> road tiles are under water.</p>' +
+    '<h2>Scenario comparison</h2><table><tr><th>Scenario</th><th>Rainfall</th><th>Water level</th><th>Buildings flooded</th>' +
+    '<th>Severe</th><th>Critical facilities</th><th>Road tiles</th></tr>' + scenRows + '</table>' +
+    '<h2>Buildings, most vulnerable first</h2><table><tr><th>Building</th><th>Ground</th><th>Floods at</th>' +
+    SCENARIOS.map(sc => '<th>' + esc(sc.name) + '</th>').join('') + '</tr>' + bRows + '</table>' +
+    '<h2>How risk is rated</h2><p>A building is flooded when water reaches the ground at its centre. Risk is the share of its height under water: ' +
+    'minor under 30 %, serious 30 to 70 %, severe 70 % or more.</p>' +
+    '<div class="note"><b>Limitations.</b> This is a learning project. The terrain is sample data, the rainfall-to-water-level figures are invented, ' +
+    'water does not flow over time, and drainage, soil and buildings are not modelled. Do not use it for real decisions.</div>' +
+    '</' + 'body></' + 'html>';   // split on purpose: Live Server inserts its own script at the first closing body tag it finds, even inside a string
+}
+
+/* ======================================================================
+   10. BUTTONS AND CONTROLS
    ====================================================================== */
 const scenarioBox = document.getElementById('scenarios');
 for (const sc of SCENARIOS) {
@@ -693,6 +776,8 @@ document.getElementById('flow').addEventListener('change', (e) => {
   flowMode = e.target.checked;
   refreshAnalysis();
 });
+document.getElementById('csvBtn').onclick = () => download('flood-risk.csv', buildCsv(), 'text/csv');
+document.getElementById('reportBtn').onclick = () => download('flood-risk-report.html', buildReport(), 'text/html');
 
 document.getElementById('legend').textContent =
   'Risk = share of the building height under water: minor under 30 %, serious 30 to 70 %, severe 70 % or more.';
@@ -709,7 +794,7 @@ updateLayout();
 addEventListener('resize', updateLayout);
 
 /* ======================================================================
-   10. ANIMATION LOOP
+   11. ANIMATION LOOP
    ====================================================================== */
 function stepWeather(dt) {
   storm += (stormTarget - storm) * Math.min(1, dt * 1.5);
