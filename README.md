@@ -1,9 +1,11 @@
-[README.md](https://github.com/user-attachments/files/36922387/README.md)
+[README.md](https://github.com/user-attachments/files/36922534/README.md)
 # 3D Flood Risk Visualiser
 
 An interactive 3D scene that shows how flooding could affect an area. Raise the water, run rainfall scenarios, and see which buildings and roads go under and which locations are most vulnerable. Built with plain JavaScript and [Three.js](https://threejs.org/), with no build step.
 
 ![Heavy rain scenario with flooded buildings highlighted](screenshot.png)
+
+**Live demo:** https://YOUR-USERNAME.github.io/YOUR-REPO/ (replace after you publish it, see [Deploy](#deploy-on-github-pages))
 
 ## What it does
 
@@ -15,6 +17,7 @@ An interactive 3D scene that shows how flooding could affect an area. Raise the 
 - **Scenario comparison.** A table compares light rain, heavy rain and an extreme storm side by side.
 - **Vulnerable locations.** The lowest-lying buildings are ranked and marked with orange cones.
 - **Visuals.** Wave shader for the water, solid terrain block, trees, a storm sky and falling rain.
+- **Reports.** Download a CSV, or an HTML report with a screenshot that you can print to PDF.
 
 ## Run it locally
 
@@ -57,6 +60,13 @@ index.html      the whole app (HTML, CSS and JavaScript)
 heightmap.png   sample 64 x 64 elevation map
 screenshot.png  image used in this README
 ```
+
+## Deploy on GitHub Pages
+
+1. Put `index.html`, `heightmap.png` and `screenshot.png` at the top level of your repository (or note the folder name, which becomes part of the URL).
+2. On GitHub, open **Settings**, then **Pages**.
+3. Under **Build and deployment**, set **Source** to *Deploy from a branch*, choose your `main` branch and the `/ (root)` folder, then **Save**.
+4. After a minute or two the site is live at `https://YOUR-USERNAME.github.io/YOUR-REPO/`. Put that link at the top of this README.
 
 ## Ideas for next
 
