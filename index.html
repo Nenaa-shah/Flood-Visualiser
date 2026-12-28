@@ -43,6 +43,9 @@
 
   <label>Water level: <b id="levelText">0.0 m</b> <span class="muted">above sea level</span></label>
   <input id="level" type="range" min="0" max="2.7" step="0.01" value="0" style="width:100%">
+  <label style="display:block;margin-top:4px">
+    <input type="checkbox" id="flow" checked> Flow mode <span class="muted">(water must reach a place from the map edge)</span>
+  </label>
 
   <h2>Scenarios</h2>
   <div id="scenarios"></div>
@@ -173,6 +176,13 @@ function getHeight(x, z) {
   return metresToWorld(top + (bottom - top) * fz);
 }
 
+// which grid cell is under this x, z
+function cellOf(x, z) {
+  const c = Math.min(N - 1, Math.max(0, Math.round((x + 5) / 10 * (N - 1))));
+  const r = Math.min(N - 1, Math.max(0, Math.round((z + 5) / 10 * (N - 1))));
+  return r * N + c;
+}
+
 /* ======================================================================
    3. SCENE, CAMERA, SKY, LIGHTS
    ====================================================================== */
@@ -229,11 +239,30 @@ const terrain = new THREE.Mesh(
 scene.add(terrain);
 
 /* ======================================================================
-   5. WATER (a shader: waves on the surface, light and glints)
+   5. WATER (a shader: waves on the surface, and a mask so that only
+      flooded places show water)
    ====================================================================== */
+const wetMask = new Uint8Array(N * N);              // 1 = this grid cell has water
+const wetData = new Uint8Array(N * N);              // the same thing, arranged for the GPU
+const wetTex = new THREE.DataTexture(wetData, N, N, THREE.RedFormat, THREE.UnsignedByteType);
+wetTex.magFilter = THREE.LinearFilter;
+wetTex.minFilter = THREE.LinearFilter;
+wetTex.unpackAlignment = 1;
+wetTex.needsUpdate = true;
+
+function uploadWetTexture() {
+  for (let j = 0; j < N; j++) {
+    const srcRow = (N - 1 - j) * N;                 // texture row 0 is the south edge, data row 0 the north
+    for (let i = 0; i < N; i++) wetData[j * N + i] = wetMask[srcRow + i] ? 255 : 0;
+  }
+  wetTex.needsUpdate = true;
+}
+
 const waterVertex = `
   uniform float uTime;
+  uniform float uN;
   varying vec3 vWorldPos;
+  varying vec2 vUv;
 
   float wave(vec2 p, float t) {
     return sin(p.x * 1.5 + t) * 0.03
@@ -242,6 +271,7 @@ const waterVertex = `
   }
 
   void main() {
+    vUv = uv * ((uN - 1.0) / uN) + 0.5 / uN;      // line the mask up with the middle of each cell
     vec3 pos = position;
     pos.z += wave(pos.xy, uTime);                 // local z is "up" once the plane is laid flat
     vec4 world = modelMatrix * vec4(pos, 1.0);
@@ -252,9 +282,14 @@ const waterVertex = `
 const waterFragment = `
   uniform vec3 uColor;
   uniform vec3 uSunDir;
+  uniform sampler2D uWetMap;
   varying vec3 vWorldPos;
+  varying vec2 vUv;
 
   void main() {
+    float wet = texture2D(uWetMap, vUv).r;
+    if (wet < 0.5) discard;                       // no water here
+
     vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
     if (dot(n, viewDir) < 0.0) n = -n;
@@ -265,6 +300,8 @@ const waterFragment = `
     float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
 
     vec3 color = uColor * diffuse + vec3(spec);
+    float shore = smoothstep(0.5, 0.8, wet);      // lighter foam right at the water's edge
+    color = mix(vec3(0.85, 0.94, 1.0), color, shore);
     float alpha = clamp(mix(0.5, 0.9, fresnel) + spec * 0.3, 0.0, 1.0);
 
     gl_FragColor = vec4(color, alpha);
@@ -279,6 +316,8 @@ const water = new THREE.Mesh(
     fragmentShader: waterFragment,
     uniforms: {
       uTime: { value: 0 },
+      uN: { value: N },
+      uWetMap: { value: wetTex },
       uColor: { value: new THREE.Color(0x2288ff) },
       uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
     },
@@ -356,23 +395,47 @@ const markers = [0, 1, 2].map(() => {
 /* ======================================================================
    7. FLOOD LOGIC
    ====================================================================== */
+let flowMode = true;
 let waterLevel = 0;            // scene units
 let targetLevel = 0;           // where the water is heading
 
-// a place floods when the water surface is higher than the ground there
-const isFlooded = (ground, level) => level > ground;
+// Which grid cells have water at this level (in metres)?
+//  flow mode: water starts at the map edge and spreads to neighbours that are lower than the level
+//  simple mode: every cell lower than the level is wet, even a bowl that water could not reach
+function computeWet(levelM, flow, out) {
+  out.fill(0);
+  if (!flow) {
+    for (let i = 0; i < N * N; i++) out[i] = elev[i] < levelM ? 1 : 0;
+    return out;
+  }
+  const stack = new Int32Array(N * N);
+  let sp = 0;
+  const push = (i) => { if (!out[i] && elev[i] < levelM) { out[i] = 1; stack[sp++] = i; } };
+  for (let k = 0; k < N; k++) { push(k); push((N - 1) * N + k); push(k * N); push(k * N + N - 1); }
+  while (sp) {
+    const i = stack[--sp], r = (i / N) | 0, c = i % N;
+    if (r > 0) push(i - N);
+    if (r < N - 1) push(i + N);
+    if (c > 0) push(i - 1);
+    if (c < N - 1) push(i + 1);
+  }
+  return out;
+}
 
-function riskOf(b, level) {
+const isFlooded = (x, z, ground, level, wet) => wet[cellOf(x, z)] === 1 && level > ground;
+
+function riskOf(b, level, wet) {
   const u = b.userData;
-  if (!isFlooded(u.ground, level)) return 0;
+  if (!isFlooded(u.x, u.z, u.ground, level, wet)) return 0;
   const share = (level - u.ground) / u.height;
   return share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
 }
 
-function evaluate(level) {
+function evaluate(level, wet) {
+  computeWet(worldToMetres(level), flowMode, wet);
   return {
-    bRisk: buildings.map(b => riskOf(b, level)),
-    rFlooded: roadTiles.map(t => isFlooded(t.userData.ground, level)),
+    bRisk: buildings.map(b => riskOf(b, level, wet)),
+    rFlooded: roadTiles.map(t => isFlooded(t.userData.x, t.userData.z, t.userData.ground, level, wet)),
   };
 }
 
@@ -387,12 +450,13 @@ const css = (hex) => '#' + hex.toString(16).padStart(6, '0');
 const chip = (hex) => '<span class="swatch" style="background:' + css(hex) + '"></span>';
 
 function updateFlooding() {
-  const ev = evaluate(waterLevel);
+  const ev = evaluate(waterLevel, wetMask);
   buildings.forEach((b, i) => {
     const r = ev.bRisk[i];
     b.userData.wallMat.color.setHex(r ? RISK_LEVELS[r].color : b.userData.baseColor);
   });
   roadTiles.forEach((t, i) => t.material.color.setHex(ev.rFlooded[i] ? ROAD_FLOOD_COLOR : ROAD_COLOR));
+  uploadWetTexture();
 
   const s = summarise(ev);
   document.getElementById('stats').innerHTML =
@@ -420,10 +484,17 @@ function stepWater() {
   else if (diff !== 0) setWaterLevel(targetLevel);
 }
 
-// the lowest water level (in metres) at which each building floods
+// the lowest water level (in metres) at which each building floods, found by scanning upwards
 function computeThresholds() {
-  for (const b of buildings) {
-    b.userData.floodsAtM = Math.floor(worldToMetres(b.userData.ground) * 2) / 2 + 0.5;   // to the next half metre
+  const tmp = new Uint8Array(N * N);
+  buildings.forEach(b => { b.userData.floodsAtM = Infinity; });
+  for (let m = MIN_ELEV_M; m <= MAX_ELEV_M + 0.5; m += 0.5) {
+    computeWet(m, flowMode, tmp);
+    const level = metresToWorld(m);
+    for (const b of buildings) {
+      const u = b.userData;
+      if (u.floodsAtM === Infinity && isFlooded(u.x, u.z, u.ground, level, tmp)) u.floodsAtM = m;
+    }
   }
 }
 
@@ -431,9 +502,10 @@ function refreshAnalysis() {
   computeThresholds();
 
   // scenario comparison table
+  const tmp = new Uint8Array(N * N);
   let rows = '';
   for (const sc of SCENARIOS) {
-    const s = summarise(evaluate(metresToWorld(sc.levelM)));
+    const s = summarise(evaluate(metresToWorld(sc.levelM), tmp));
     rows += '<tr><td>' + sc.name + '<br><span class="muted">' + sc.rain + ', ' + sc.levelM + ' m</span></td>' +
       '<td>' + s.flooded + '/' + buildings.length + '</td><td>' + s.counts[3] + '</td>' +
       '<td>' + s.critical + '/' + CRITICAL_TOTAL + '</td><td>' + s.road + '/' + roadTiles.length + '</td></tr>';
@@ -482,6 +554,10 @@ scenarioBox.appendChild(resetBtn);
 slider.addEventListener('input', (e) => {
   targetLevel = parseFloat(e.target.value);             // dragging the slider takes over from a scenario
   setWaterLevel(targetLevel);
+});
+document.getElementById('flow').addEventListener('change', (e) => {
+  flowMode = e.target.checked;
+  refreshAnalysis();
 });
 
 document.getElementById('legend').textContent =
