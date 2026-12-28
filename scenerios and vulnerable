@@ -17,6 +17,9 @@
   <label>Water level: <b id="levelText">0.00</b></label><br>
   <input id="level" type="range" min="0" max="3" step="0.05" value="0" style="width:220px">
   <div id="stats" style="margin-top:8px;font-size:14px"></div>
+  <div id="scenarios" style="margin-top:10px"></div>
+  <div id="compare" style="margin-top:10px;font-size:13px"></div>
+  <div id="vulnerable" style="margin-top:10px;font-size:13px"></div>
 </div>
 <script type="module">
 import * as THREE from 'three';
@@ -184,13 +187,92 @@ function setWaterLevel(h) {
   waterLevel = h;
   water.position.y = h;            // move the whole plane up or down
   updateFlooding();                // recheck every building and road tile
+  document.getElementById('level').value = h;   // keep the slider in step
   document.getElementById('levelText').textContent = h.toFixed(2);
 }
 setWaterLevel(0);
 
 document.getElementById('level').addEventListener('input', (e) => {
-  setWaterLevel(parseFloat(e.target.value));
+  targetLevel = parseFloat(e.target.value);   // stop any scenario animation
+  setWaterLevel(targetLevel);
 });
+
+// ---------- Scenarios ----------
+// The rainfall figures and water levels are made up for learning, not real hydrology.
+const scenarios = [
+  { name: 'Light rain',    rain: '50 mm',  level: 0.8 },
+  { name: 'Heavy rain',    rain: '150 mm', level: 1.6 },
+  { name: 'Extreme storm', rain: '300 mm', level: 2.4 },
+];
+
+let targetLevel = 0;                           // where the water is heading
+
+// count what would flood at a given level, without moving the water
+function countFlooded(level) {
+  return {
+    buildings: buildings.filter(b => level > b.userData.ground).length,
+    road: roadTiles.filter(t => level > t.userData.ground).length,
+  };
+}
+
+// scenario buttons
+const scenarioBox = document.getElementById('scenarios');
+for (const sc of scenarios) {
+  const btn = document.createElement('button');
+  btn.textContent = sc.name;
+  btn.style.marginRight = '6px';
+  btn.onclick = () => { targetLevel = sc.level; };   // the loop eases the water there
+  scenarioBox.appendChild(btn);
+}
+const resetBtn = document.createElement('button');
+resetBtn.textContent = 'Reset';
+resetBtn.onclick = () => { targetLevel = 0; };
+scenarioBox.appendChild(resetBtn);
+
+// comparison table
+let rows = '';
+for (const sc of scenarios) {
+  const c = countFlooded(sc.level);
+  rows += '<tr><td>' + sc.name + ' (' + sc.rain + ')</td><td>' + c.buildings + '/' + buildings.length +
+          '</td><td>' + c.road + '/' + roadTiles.length + '</td></tr>';
+}
+document.getElementById('compare').innerHTML =
+  '<b>Scenario comparison</b><table cellpadding="3">' +
+  '<tr><th align="left">Scenario</th><th>Buildings</th><th>Road</th></tr>' + rows + '</table>';
+
+// ---------- Most vulnerable buildings ----------
+buildings.forEach((b, i) => { b.userData.name = 'Building ' + (i + 1); });
+
+const ranked = [...buildings].sort((a, b) => a.userData.ground - b.userData.ground); // lowest ground first
+const mostVulnerable = ranked.slice(0, 3);
+
+let listHtml = '<b>Most vulnerable</b><ol style="margin:4px 0 0 18px;padding:0">';
+for (const b of mostVulnerable) {
+  const first = scenarios.find(sc => sc.level > b.userData.ground);
+  listHtml += '<li>' + b.userData.name + ': floods at level ' + b.userData.ground.toFixed(2) +
+              ' (' + (first ? 'first in ' + first.name : 'safe in all scenarios') + ')</li>';
+
+  // orange cone floating above the building
+  const marker = new THREE.Mesh(
+    new THREE.ConeGeometry(0.12, 0.3, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffa500 })
+  );
+  marker.rotation.x = Math.PI;                 // point downwards
+  marker.position.set(
+    b.position.x,
+    b.position.y + b.geometry.parameters.height + 0.35,
+    b.position.z
+  );
+  scene.add(marker);
+}
+document.getElementById('vulnerable').innerHTML = listHtml + '</ol>';
+
+// ease the water toward the target level (called every frame)
+function stepWater() {
+  const diff = targetLevel - waterLevel;
+  if (Math.abs(diff) > 0.002) setWaterLevel(waterLevel + diff * 0.04);
+  else if (diff !== 0) setWaterLevel(targetLevel);
+}
 
 // ---------- Lights ----------
 const sun = new THREE.DirectionalLight(0xffffff, 2);
@@ -207,6 +289,7 @@ addEventListener('resize', () => {
 
 // ---------- Animation loop ----------
 renderer.setAnimationLoop(() => {
+  stepWater();
   controls.update();
   renderer.render(scene, camera);
 });
