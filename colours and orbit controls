@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>3D Flood Risk Visualiser</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body style="margin:0">
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------- Scene, camera, renderer ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);   // sky blue
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 1000);
+camera.position.set(0, 7, 10);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+
+// ---------- Elevation data (each number = height at one point) ----------
+const data = [
+  [9,8,6,3,2,5,7,9],
+  [8,7,5,2,1,4,6,8],
+  [7,6,4,1,1,3,6,7],
+  [7,5,3,1,2,4,5,7],
+  [6,5,2,1,3,4,6,8],
+  [6,4,1,1,3,5,7,8],
+  [5,3,1,2,4,6,7,9],
+  [5,2,1,3,5,6,8,9]
+];
+
+// ---------- Terrain geometry ----------
+const geometry = new THREE.PlaneGeometry(10, 10, 7, 7); // 7 divisions = 8 points per side
+geometry.rotateX(-Math.PI / 2);                         // lay it flat
+
+const points = geometry.attributes.position;
+for (let i = 0; i < points.count; i++) {
+  const row = Math.floor(i / 8);
+  const col = i % 8;
+  points.setY(i, data[row][col] * 0.3);                 // set each vertex height
+}
+
+// ---------- Colour each vertex by height ----------
+const colors = [];
+const low = new THREE.Color(0x2e8b57);                  // green valleys
+const high = new THREE.Color(0x8b5a2b);                 // brown peaks
+for (let i = 0; i < points.count; i++) {
+  const t = points.getY(i) / (9 * 0.3);                 // 0 = lowest, 1 = highest
+  const c = low.clone().lerp(high, t);                  // blend between the two colours
+  colors.push(c.r, c.g, c.b);
+}
+geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+geometry.computeVertexNormals();                        // which way each surface faces
+
+const terrain = new THREE.Mesh(
+  geometry,
+  new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true })
+);
+scene.add(terrain);
+
+// ---------- Lights ----------
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(5, 10, 2);
+scene.add(sun);
+scene.add(new THREE.AmbientLight(0xffffff, 0.4));       // soft fill light
+
+// ---------- Keep it sharp when the window resizes ----------
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- Animation loop ----------
+renderer.setAnimationLoop(() => {
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
