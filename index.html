@@ -13,9 +13,9 @@
         box-shadow: 0 2px 12px rgba(0,0,0,0.25); }
   #ui h1 { font-size: 16px; margin: 0 0 8px; }
   #ui h2 { font-size: 13px; margin: 12px 0 4px; }
-  #ui button { font: inherit; padding: 4px 9px; margin: 0 4px 4px 0; border: 1px solid #98a;
+  #ui button, #mapModal button { font: inherit; padding: 4px 9px; margin: 0 4px 4px 0; border: 1px solid #98a;
                border-radius: 6px; background: #f4f6fb; cursor: pointer; }
-  #ui button:hover { background: #e3e9f7; }
+  #ui button:hover, #mapModal button:hover { background: #e3e9f7; }
   #ui button:disabled { opacity: 0.5; cursor: default; }
   #ui input[type=text], #ui select { font: inherit; padding: 4px 6px; border: 1px solid #aab; border-radius: 6px; }
   #ui table { border-collapse: collapse; width: 100%; font-size: 12px; }
@@ -40,6 +40,11 @@
              background: rgba(20,24,36,0.88); color: #fff; padding: 8px 14px; border-radius: 10px; font-size: 13px; text-align: center; }
   #walkHud.danger { background: rgba(160,20,30,0.92); }
   #walkHud button { margin-left: 8px; }
+  #mapModal { position: fixed; inset: 0; z-index: 20; background: rgba(10,14,24,0.55); display: none; }
+  #mapModal .box { position: absolute; inset: 3%; background: #fff; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
+  #mapModal .bar { padding: 8px 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; background: #f3f5fa; }
+  #mapModal input[type=text] { font: inherit; padding: 4px 6px; border: 1px solid #aab; border-radius: 6px; min-width: 190px; }
+  #pickMap { flex: 1; min-height: 200px; }
   #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
            padding: 24px; background: #fff; color: #222; font-size: 16px; z-index: 10; }
 </style>
@@ -57,6 +62,22 @@
 <div id="tip"></div>
 <div id="walkHud"></div>
 
+<div id="mapModal">
+  <div class="box">
+    <div class="bar">
+      <b>Pick an area</b>
+      <input id="pickSearch" type="text" placeholder="Search a city to jump there">
+      <button id="pickSearchBtn">Search</button>
+      <label>Width <input id="pickWidth" type="range" min="1" max="20" step="1" value="5" style="vertical-align:middle"> <b id="pickWidthText">5 km</b></label>
+      <span id="pickInfo" class="muted">Click the map to drop a pin.</span>
+      <span style="flex:1"></span>
+      <button id="pickUse" disabled>Use this area</button>
+      <button id="pickCancel">Cancel</button>
+    </div>
+    <div id="pickMap"></div>
+  </div>
+</div>
+
 <div id="ui">
   <h1>Flood Risk Visualiser</h1>
 
@@ -69,7 +90,7 @@
       <option value="10">10 km</option><option value="20">20 km</option>
     </select>
   </div>
-  <button id="loadPlace">Search / load</button><button id="loadSample">Sample map</button>
+  <button id="loadPlace">Search / load</button><button id="pickBtn">Pick on map</button><button id="loadSample">Sample map</button>
   <div id="placeStatus" class="muted">Loading the sample map...</div>
 
   <div class="muted" style="margin-top:2px">Try <a href="#" class="ex">Mumbai</a>, <a href="#" class="ex">Chennai</a>, <a href="#" class="ex">Venice, Italy</a> or <a href="#" class="ex">13.0827, 80.2707</a></div>
@@ -87,6 +108,18 @@
   </label>
   <label style="display:block;margin-top:4px">Vertical exaggeration: <b id="exagText">15x</b></label>
   <input id="exag" type="range" min="1" max="40" step="1" value="15" style="width:100%">
+
+  <h2>Flood model</h2>
+  <label style="display:block"><input type="checkbox" id="simOn"> <b>Flowing water</b> (simulation)</label>
+  <div class="muted">Off: the water level simply rises. On: rain and a river feed a shallow-water simulation, so water runs downhill, pools and spreads over time.</div>
+  <div id="simBox" style="display:none;margin-top:4px">
+    <label>River flow at its peak: <b id="simQText">500 m&sup3;/s</b></label>
+    <input id="simQ" type="range" min="0" max="2000" step="25" value="500" style="width:100%">
+    <label>Rain on the land: <b id="simRainText">1x</b></label>
+    <input id="simRain" type="range" min="0" max="10" step="0.5" value="1" style="width:100%">
+    <div style="margin-top:4px"><button id="srcBtn">Move river inflow</button> <span id="srcInfo" class="muted"></span></div>
+    <div class="muted">Press Play in the storm timeline below to run it. Use the Storm timeline menu to choose the rain.</div>
+  </div>
 
   <h2>Storm timeline</h2>
   <select id="tlStorm" style="max-width:100%"></select>
@@ -114,6 +147,7 @@
 
   <h2>Current risk</h2>
   <div id="stats"></div>
+  <div id="simStats" class="muted"></div>
   <div id="legend" class="muted" style="margin-top:4px"></div>
 
   <h2>Scenario comparison</h2>
@@ -148,6 +182,7 @@ const RAIN_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 const RAIN_ARCHIVE_URL = 'https://archive-api.open-meteo.com/v1/archive';
 // storm timeline model (all assumptions): water rises by REAL_G metres per mm of rain and drains away at TL_DRAIN per hour
 const TL_HOURS = 48, TL_STEP = 0.25, REAL_G = 0.05, TL_DRAIN = 0.06;
+const SIM_G = 9.81, SIM_N2 = 0.03 * 0.03, SIM_INFIL = 3 / 1000 / 3600, SIM_WET = 0.1;   // gravity, Manning roughness squared, infiltration (m/s), depth counted as flooded (m)
 const OVERPASS_URLS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
 // Made-up scenarios for the sample map (levels are absolute elevations in metres)
@@ -369,7 +404,8 @@ function buildTerrain(group) {
   }
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
-  group.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true })));
+  const terrainMesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }));
+  group.add(terrainMesh);
 
   // skirt: four walls from the terrain edge down to a flat base, plus a bottom
   const skirtMaterial = new THREE.MeshStandardMaterial({ color: 0x6b4f3a, flatShading: true, side: THREE.DoubleSide });
@@ -395,6 +431,7 @@ function buildTerrain(group) {
   bottom.rotation.x = -Math.PI / 2;
   bottom.position.y = BASE_Y;
   group.add(bottom);
+  return terrainMesh;
 }
 
 const waterVertex = `
@@ -639,7 +676,7 @@ function buildWorld(cfg) {
 
   const group = new THREE.Group();
   scene.add(group);
-  buildTerrain(group);
+  const terrainMesh = buildTerrain(group);
   const w = buildWater(group);
 
   buildings = cfg.buildingSpecs.map(spec => createBuilding(spec, group));
@@ -661,7 +698,13 @@ function buildWorld(cfg) {
   group.add(routeMesh);
   TOTAL_PEOPLE = buildings.reduce((a, b) => a + b.userData.people, 0);
 
-  world = { group, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
+  const simWater = buildSimWater(group);
+  const sim = new FloodSim(elev, N, AREA_WIDTH_M / (N - 1));
+  const srcMarker = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.35, 10), new THREE.MeshStandardMaterial({ color: 0x1e90ff, emissive: 0x0a3a80 }));
+  srcMarker.rotation.x = Math.PI; srcMarker.visible = false; group.add(srcMarker);
+  simSrc = autoSource(sim);
+
+  world = { group, terrain: terrainMesh, sim, simWater, srcMarker, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
             roadMesh: roads.mesh, markers, name: cfg.name, routeMesh };
   scenarios = cfg.scenarios;
   world.group.traverse(o => { if (o.isInstancedMesh && o.material === WINDOW_MATERIAL) o.visible = night; });
@@ -676,6 +719,11 @@ function buildWorld(cfg) {
   renderScenarioButtons();
   refreshAnalysis();
   setTimeline(Math.min(1, scenarios.length - 1));
+  const wKm = AREA_WIDTH_M / 1000, defQ = Math.max(50, Math.round(20 * wKm * wKm / 50) * 50);
+  simQ = defQ; $('simQ').max = String(defQ * 4); $('simQ').step = String(Math.max(5, Math.round(defQ / 20))); $('simQ').value = String(simQ);
+  $('simQText').innerHTML = simQ + ' m&sup3;/s';
+  placeSourceMarker();
+  applySimMode();
 }
 
 /* ======================================================================
@@ -750,8 +798,277 @@ function uploadWetTexture() {
   wetTex.needsUpdate = true;
 }
 
+
+/* ======================================================================
+   SHALLOW-WATER FLOOD SIMULATION
+   A simple inertial shallow-water model (the idea behind LISFLOOD-FP): every face between two
+   grid cells carries a flow q that speeds up when the water surface is higher on one side,
+   and is slowed by friction. Depth changes by the flow in minus the flow out.
+   ====================================================================== */
+class FloodSim {
+  constructor(bed, n, dxM) {
+    this.n = n; this.dx = dxM; this.b = Float32Array.from(bed);
+    const nn = n * n;
+    this.d = new Float32Array(nn); this.qx = new Float32Array(nn); this.qy = new Float32Array(nn);
+    this.eta = new Float32Array(nn); this.scale = new Float32Array(nn);
+    this.sea = new Uint8Array(nn);
+    for (let i = 0; i < nn; i++) this.sea[i] = bed[i] < 0 ? 1 : 0;       // below zero metres = sea, held at level 0
+    this.reset();
+  }
+  reset() {
+    this.d.fill(0); this.qx.fill(0); this.qy.fill(0);
+    for (let i = 0; i < this.d.length; i++) if (this.sea[i]) this.d[i] = -this.b[i];
+    this.t = 0; this.hmax = 0.5; this.count = 0;
+  }
+  suggestDt() { return Math.min(10, 0.7 * this.dx / Math.sqrt(SIM_G * Math.max(this.hmax, 0.5))); }
+  step(dt, rainMs, src, srcQ) {
+    const n = this.n, dx = this.dx, b = this.b, d = this.d, qx = this.qx, qy = this.qy, eta = this.eta, scale = this.scale, sea = this.sea;
+    const nn = n * n, G = SIM_G, N2 = SIM_N2;
+    for (let i = 0; i < nn; i++) eta[i] = b[i] + d[i];
+    // 1. flow across every face
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const i = r * n + c;
+        if (c < n - 1) {
+          const j = i + 1, h = (eta[i] > eta[j] ? eta[i] : eta[j]) - (b[i] > b[j] ? b[i] : b[j]);
+          if (h > 1e-3) {
+            let q = qx[i];
+            q = (q - G * h * dt * (eta[j] - eta[i]) / dx) / (1 + G * dt * N2 * Math.abs(q) / Math.pow(h, 7 / 3));
+            const qm = 0.25 * dx * h / dt;
+            qx[i] = q > qm ? qm : q < -qm ? -qm : q;
+          } else qx[i] = 0;
+        }
+        if (r < n - 1) {
+          const j = i + n, h = (eta[i] > eta[j] ? eta[i] : eta[j]) - (b[i] > b[j] ? b[i] : b[j]);
+          if (h > 1e-3) {
+            let q = qy[i];
+            q = (q - G * h * dt * (eta[j] - eta[i]) / dx) / (1 + G * dt * N2 * Math.abs(q) / Math.pow(h, 7 / 3));
+            const qm = 0.25 * dx * h / dt;
+            qy[i] = q > qm ? qm : q < -qm ? -qm : q;
+          } else qy[i] = 0;
+        }
+      }
+    }
+    // 2. a cell cannot give away more water than it has: shrink its outgoing flows if needed
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const i = r * n + c;
+        let o = 0;
+        if (c < n - 1 && qx[i] > 0) o += qx[i];
+        if (c > 0 && qx[i - 1] < 0) o -= qx[i - 1];
+        if (r < n - 1 && qy[i] > 0) o += qy[i];
+        if (r > 0 && qy[i - n] < 0) o -= qy[i - n];
+        const vol = o * dt / dx;
+        scale[i] = vol > d[i] ? d[i] / vol : 1;
+      }
+    }
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const i = r * n + c;
+        if (c < n - 1) qx[i] *= qx[i] > 0 ? scale[i] : scale[i + 1];
+        if (r < n - 1) qy[i] *= qy[i] > 0 ? scale[i] : scale[i + n];
+      }
+    }
+    // 3. update the water depth
+    let hm = 0;
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const i = r * n + c;
+        let dd = 0;
+        if (c < n - 1) dd -= qx[i];
+        if (c > 0) dd += qx[i - 1];
+        if (r < n - 1) dd -= qy[i];
+        if (r > 0) dd += qy[i - n];
+        let v = d[i] + dd * dt / dx;
+        v += rainMs * dt;                                           // rain
+        v -= v < SIM_INFIL * dt ? v : SIM_INFIL * dt;               // soaks into the ground
+        if (r === 0 || c === 0 || r === n - 1 || c === n - 1) {     // water leaves freely over the map edge
+          if (!sea[i] && v > 1e-3) v -= Math.min(v, dt / dx * 0.5 * v * Math.sqrt(G * v));
+        }
+        d[i] = v < 0 ? 0 : v;
+        if (!sea[i] && v > hm) hm = v;
+      }
+    }
+    // 4. the river pours into a few cells around the inflow point
+    if (src >= 0 && srcQ > 0 && !sea[src]) {
+      const sr = (src / n) | 0, sc = src % n, per = srcQ * dt / (dx * dx) / 9;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const rr = sr + dr, cc = sc + dc;
+        if (rr >= 0 && rr < n && cc >= 0 && cc < n && !sea[rr * n + cc]) d[rr * n + cc] += per;
+      }
+    }
+    for (let i = 0; i < nn; i++) if (sea[i]) d[i] = -b[i];          // the sea stays at level 0
+    this.hmax = hm; this.t += dt; this.count++;
+  }
+  stats() {
+    let maxD = 0, wet = 0;
+    for (let i = 0; i < this.d.length; i++) if (!this.sea[i] && this.d[i] > SIM_WET) { wet++; if (this.d[i] > maxD) maxD = this.d[i]; }
+    return { maxD, areaKm2: wet * this.dx * this.dx / 1e6 };
+  }
+}
+
+// where the river enters: the highest valley floor on the map edge
+function autoSource(sim) {
+  const n = sim.n, b = sim.b, ring = [];
+  for (let c = 0; c < n; c++) ring.push([0, c]);
+  for (let r = 1; r < n; r++) ring.push([r, n - 1]);
+  for (let c = n - 2; c >= 0; c--) ring.push([n - 1, c]);
+  for (let r = n - 2; r > 0; r--) ring.push([r, 0]);
+  const val = ring.map(([r, c]) => b[r * n + c]);
+  let best = -1, bestV = -Infinity, low = -1, lowV = Infinity;
+  ring.forEach(([r, c], k) => {
+    const v = val[k], i = r * n + c;
+    if (sim.sea[i]) return;
+    if (v < lowV) { lowV = v; low = i; }
+    if (v <= val[(k + ring.length - 1) % ring.length] && v <= val[(k + 1) % ring.length] && v > bestV) { bestV = v; best = i; }
+  });
+  let i = best >= 0 ? best : low;
+  if (i < 0) return -1;
+  let r = (i / n) | 0, c = i % n;                                   // step a little way inside the map
+  r = clamp(r + (r === 0 ? 2 : r === n - 1 ? -2 : 0), 0, n - 1);
+  c = clamp(c + (c === 0 ? 2 : c === n - 1 ? -2 : 0), 0, n - 1);
+  return r * n + c;
+}
+
+const simVertex = `
+  uniform float uTime;
+  attribute float aDepth;
+  varying float vDepth;
+  varying vec3 vWorldPos;
+  void main() {
+    vDepth = aDepth;
+    vec3 pos = position;
+    float amp = min(aDepth, 1.0) * 0.012;
+    pos.y += (sin(pos.x * 2.0 + uTime * 1.5) + sin(pos.z * 2.6 + uTime * 1.9)) * amp;
+    vec4 world = modelMatrix * vec4(pos, 1.0);
+    vWorldPos = world.xyz;
+    gl_Position = projectionMatrix * viewMatrix * world;
+  }
+`;
+const simFragment = `
+  uniform vec3 uSunDir;
+  varying float vDepth;
+  varying vec3 vWorldPos;
+  void main() {
+    if (vDepth < 0.04) discard;
+    vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    if (dot(n, viewDir) < 0.0) n = -n;
+    float diffuse = max(dot(n, uSunDir), 0.0) * 0.5 + 0.5;
+    vec3 halfDir = normalize(uSunDir + viewDir);
+    float spec = pow(max(dot(n, halfDir), 0.0), 60.0);
+    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
+    vec3 shallow = vec3(0.45, 0.82, 0.95), deep = vec3(0.04, 0.22, 0.62);
+    vec3 color = mix(shallow, deep, smoothstep(0.0, 5.0, vDepth)) * diffuse + vec3(spec);
+    color = mix(vec3(0.9, 0.96, 1.0), color, smoothstep(0.04, 0.3, vDepth));   // pale foam at the edge
+    float alpha = clamp(mix(0.55, 0.92, smoothstep(0.0, 1.5, vDepth)) + fresnel * 0.1 + spec * 0.3, 0.0, 1.0);
+    gl_FragColor = vec4(color, alpha);
+    #include <colorspace_fragment>
+  }
+`;
+function buildSimWater(group) {
+  const geo = new THREE.PlaneGeometry(10, 10, N - 1, N - 1);
+  geo.rotateX(-Math.PI / 2);
+  const depth = new Float32Array(N * N);
+  geo.setAttribute('aDepth', new THREE.BufferAttribute(depth, 1));
+  const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    vertexShader: simVertex, fragmentShader: simFragment,
+    uniforms: { uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() } },
+    transparent: true, side: THREE.DoubleSide, depthWrite: false,
+  }));
+  mesh.frustumCulled = false; mesh.visible = false;
+  group.add(mesh);
+  return { mesh, geo, depth };
+}
+
+let simMode = false, simQ = 500, simRainMul = 1, simTarget = 0, simFrame = 0, simPeak = new Float32Array(0), placingSource = false, simSrc = -1;
+const cellXZ = (i) => [-5 + (i % N) * 10 / (N - 1), -5 + ((i / N) | 0) * 10 / (N - 1)];
+const simDepthAt = (x, z) => world.sim.d[cellOf(x, z)];
+function simRiskFromDepth(dm, u) {
+  if (dm < SIM_WET) return 0;
+  const share = dm * WORLD_PER_M / u.height;
+  return share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
+}
+function evaluateSim() {
+  const d = world.sim.d;
+  const bRisk = buildings.map((b, i) => {
+    const u = b.userData, dm = d[cellOf(u.x, u.z)];
+    if (simPeak[i] < dm) simPeak[i] = dm;
+    return simRiskFromDepth(dm, u);
+  });
+  return { bRisk, rFlooded: roadTiles.map(t => d[cellOf(t.x, t.z)] > SIM_WET) };
+}
+function riverQ(tSec) {                                     // river flow follows the rain, with a delay (a few hours of catchment lag)
+  const f = clamp(tSec / 3600 / TL_STEP, 0, tl.lag.length - 1), i = Math.floor(f), j = Math.min(i + 1, tl.lag.length - 1);
+  const lag = tl.lag[i] + (tl.lag[j] - tl.lag[i]) * (f - i);
+  return simQ * (0.1 + 0.9 * clamp(lag / 6, 0, 3));
+}
+function syncSimVisual() {
+  const { geo, depth } = world.simWater, pos = geo.attributes.position.array, sim = world.sim;
+  for (let i = 0; i < N * N; i++) { pos[3 * i + 1] = (sim.b[i] + sim.d[i] - MIN_ELEV_M) * WORLD_PER_M + 0.004; depth[i] = sim.d[i]; }
+  geo.attributes.position.needsUpdate = true; geo.attributes.aDepth.needsUpdate = true;
+}
+function placeSourceMarker() {
+  if (!world || !world.srcMarker) return;
+  const m = world.srcMarker;
+  if (simSrc < 0) { m.visible = false; $('srcInfo').textContent = 'no suitable spot found'; return; }
+  const [x, z] = cellXZ(simSrc);
+  m.position.set(x, getHeight(x, z) + 0.45, z);
+  m.visible = simMode;
+  $('srcInfo').textContent = '(blue cone)';
+}
+function resetSim() {
+  if (!world || !world.sim) return;
+  world.sim.reset();
+  simPeak = new Float32Array(buildings.length);
+  simTarget = 0; tlT = 0; tlPlaying = false;
+  $('tlPlay').innerHTML = '&#9654; Play'; $('tlSlider').value = '0';
+  if (simMode) { syncSimVisual(); updateFlooding(); if (tl) updateTimelineText(); }
+}
+function applySimMode() {
+  if (!world) return;
+  world.water.visible = !simMode;
+  world.simWater.mesh.visible = simMode;
+  if (world.srcMarker) world.srcMarker.visible = simMode && simSrc >= 0;
+  $('simBox').style.display = simMode ? 'block' : 'none';
+  $('level').disabled = simMode;
+  $('simStats').innerHTML = '';
+  tlMode = false;
+  if (simMode) { rainTarget = 0; stormTarget = 0; resetSim(); }
+  else { simPeak = new Float32Array(buildings.length); setWaterLevel(waterLevel); }
+}
+function stepSimMode(dt) {
+  if (!tl || !world.sim) return;
+  const sim = world.sim, END = TL_HOURS * 3600;
+  if (tlPlaying) simTarget = Math.min(END, simTarget + dt * tlSpeed * 3600);
+  let moved = false;
+  if (sim.t < simTarget) {
+    const t0 = performance.now(), budget = tlPlaying ? 9 : 30;
+    while (sim.t < simTarget && performance.now() - t0 < budget) {
+      const hr = Math.min(TL_HOURS - 1, Math.floor(sim.t / 3600));
+      sim.step(Math.min(sim.suggestDt(), simTarget - sim.t + 1e-6), tl.series[hr] * simRainMul / 1000 / 3600, simSrc, riverQ(sim.t));
+      moved = true;
+    }
+    if (tlPlaying && sim.t < simTarget - 120) simTarget = sim.t;   // the computer cannot keep up: run slower instead of skipping
+  }
+  if (tlPlaying && sim.t >= END - 1) { tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Replay'; }
+  tlT = sim.t / 3600;
+  if (moved) { syncSimVisual(); if (tlPlaying) $('tlSlider').value = String(tlT); }
+  world.simWater.mesh.material.uniforms.uTime.value = clock.elapsedTime;
+  const i = clamp(rainAtT(Math.min(tlT, TL_HOURS - 1e-6)) * simRainMul / 10, 0, 1);
+  rainTarget = i * 3600; stormTarget = i > 0.02 ? 0.25 + 0.75 * i : 0;
+  if (moved && (++simFrame % 4 === 0 || !tlPlaying)) {
+    updateFlooding();
+    const st = sim.stats();
+    $('simStats').innerHTML = 'Flowing water: deepest <b>' + st.maxD.toFixed(1) + ' m</b>, flooded land <b>' + st.areaKm2.toFixed(1) +
+      ' km&sup2;</b>, river now <b>' + riverQ(sim.t).toFixed(0) + ' m&sup3;/s</b>.' +
+      (sim.t < simTarget - 1 && !tlPlaying ? ' Catching up...' : '');
+  }
+  if (moved) updateTimelineText();
+}
+
 function updateFlooding() {
-  const ev = evaluate(waterLevel, world.wetMask);
+  const ev = simMode ? evaluateSim() : evaluate(waterLevel, world.wetMask);
   buildings.forEach((b, i) => {
     const r = ev.bRisk[i];
     b.userData.wallMat.color.setHex(r ? RISK_LEVELS[r].color : b.userData.baseColor);
@@ -760,7 +1077,7 @@ function updateFlooding() {
     roadTiles.forEach((t, i) => world.roadMesh.setColorAt(i, ev.rFlooded[i] ? ROAD_FLOOD_OBJ : ROAD_OBJ));
     world.roadMesh.instanceColor.needsUpdate = true;
   }
-  uploadWetTexture();
+  if (!simMode) uploadWetTexture();
 
   const s = summarise(ev);
   $('stats').innerHTML =
@@ -1141,6 +1458,7 @@ function buildCsv() {
   const rows = [[
     'Building', 'Type', 'Critical', 'Ground elevation (m)', 'Floods at water level (m)',
     ...scenarios.map(sc => sc.name + ' (' + sc.levelM.toFixed(1) + ' m) risk'), 'Current water level ' + nowM + ' m risk',
+    ...(simMode ? ['Simulated peak depth (m)'] : []),
   ]];
   buildings.forEach((b, i) => {
     const u = b.userData;
@@ -1148,6 +1466,7 @@ function buildCsv() {
       safeText(u.name), u.label, u.critical ? 'yes' : 'no', worldToMetres(u.ground).toFixed(1),
       u.floodsAtM === Infinity ? 'never' : u.floodsAtM.toFixed(1),
       ...evs.map(ev => RISK_LEVELS[ev.bRisk[i]].name), RISK_LEVELS[now.bRisk[i]].name,
+      ...(simMode ? [(simPeak[i] || 0).toFixed(2)] : []),
     ]);
   });
   return rows.map(r => r.map(csvCell).join(',')).join('\n');
@@ -1208,15 +1527,15 @@ function buildReport() {
 function renderScenarioButtons() {
   const box = $('scenarios');
   box.innerHTML = '';
-  for (const sc of scenarios) {
+  for (const [si, sc] of scenarios.entries()) {
     const btn = document.createElement('button');
     btn.textContent = sc.name;
-    btn.onclick = () => { manualMode(); targetLevel = metresToWorld(sc.levelM); rainTarget = sc.drops; stormTarget = sc.storm; };
+    btn.onclick = () => { if (simMode) { setTimeline(si); return; } manualMode(); targetLevel = metresToWorld(sc.levelM); rainTarget = sc.drops; stormTarget = sc.storm; };
     box.appendChild(btn);
   }
   const reset = document.createElement('button');
   reset.textContent = 'Reset';
-  reset.onclick = () => { manualMode(); targetLevel = 0; rainTarget = 0; stormTarget = 0; };
+  reset.onclick = () => { if (simMode) { resetSim(); return; } manualMode(); targetLevel = 0; rainTarget = 0; stormTarget = 0; };
   box.appendChild(reset);
   fillStormMenu();
 }
@@ -1452,6 +1771,7 @@ function evacHtml(b) {
   const road = roadTiles[ev.access];
   if (route.state === 'ok') h += 'dry route of ' + fmtDist(route.lenM + ev.distM) + ' to ' + (route.toEdge ? 'the map edge' : 'high ground');
   else h += '<span style="color:#ff9d9d"><b>cut off</b>, the roads around it are flooded</span>';
+  if (simMode) return h;
   h += '<br>Nearest road floods at ' + (road.floodsAtM === Infinity ? 'no level on this map' : road.floodsAtM.toFixed(1) + ' m');
   if (ev.B === -Infinity) h += '<br><span style="color:#ff9d9d">No way out on the mapped roads</span>';
   else if (ev.B === Infinity) h += '<br>Route never cut off on this map';
@@ -1477,8 +1797,10 @@ function buildingAt(clientX, clientY) {
   return o;
 }
 function tipHtml(b) {
-  const u = b.userData, r = riskOf(b, waterLevel, world.wetMask);
-  const when = u.floodsAtM === Infinity ? 'never floods on this map' : 'floods at ' + u.floodsAtM.toFixed(1) + ' m';
+  const u = b.userData, dNow = simMode ? simDepthAt(u.x, u.z) : 0, r = simMode ? simRiskFromDepth(dNow, u) : riskOf(b, waterLevel, world.wetMask);
+  const idx = buildings.indexOf(b);
+  const when = simMode ? 'water here ' + (dNow < SIM_WET ? 'none' : dNow.toFixed(1) + ' m') + ', peak ' + (simPeak[idx] || 0).toFixed(1) + ' m'
+    : u.floodsAtM === Infinity ? 'never floods on this map' : 'floods at ' + u.floodsAtM.toFixed(1) + ' m';
   return '<b>' + esc(u.name) + '</b>' + (u.critical ? ' <span class="tag">critical</span>' : '') +
     '<br>' + esc(u.label) + ', ground ' + worldToMetres(u.ground).toFixed(1) + ' m' +
     '<br>' + when + ' &middot; Now: <b>' + (r ? chip(RISK_LEVELS[r].color) + RISK_LEVELS[r].name : 'Safe') + '</b>' +
@@ -1537,7 +1859,11 @@ function buildTimeline(sc) {
   let g = REAL_G;
   if (!sc.series) { const unit = simulateRise(series, 1), pk = Math.max(...unit) || 1; g = Math.max(0, sc.levelM - base) / pk; }
   const rise = simulateRise(series, g);
-  return { sc, series, rise, base, peak: Math.max(...rise), maxRain: Math.max(5, ...series), total: series.reduce((a, v) => a + v, 0) };
+  const lag = new Float32Array(Math.round(TL_HOURS / TL_STEP) + 1);          // delayed rain: how a river responds
+  let rr = 0;
+  for (let i = 0; i < lag.length - 1; i++) { lag[i] = rr; rr += (series[Math.min(TL_HOURS - 1, Math.floor(i * TL_STEP))] - rr) * (1 - Math.exp(-TL_STEP / 6)); }
+  lag[lag.length - 1] = rr;
+  return { sc, series, rise, lag, base, peak: Math.max(...rise), maxRain: Math.max(5, ...series), total: series.reduce((a, v) => a + v, 0) };
 }
 const levelAtT = (t) => {
   const f = clamp(t / TL_STEP, 0, tl.rise.length - 1), i = Math.floor(f), j = Math.min(i + 1, tl.rise.length - 1);
@@ -1563,20 +1889,26 @@ function drawGraph() {
   ctx.fillStyle = '#6aa6e6';                                              // rainfall bars
   const bw = plotW / TL_HOURS;
   tl.series.forEach((v, h) => { const bh = v / tl.maxRain * plotH * 0.95; ctx.fillRect(x(h) + 1, 8 + plotH - bh, Math.max(1, bw - 2), bh); });
-  ctx.strokeStyle = '#d6471f'; ctx.lineWidth = 3; ctx.beginPath();        // water level line
+  ctx.strokeStyle = simMode ? '#1e6bd6' : '#d6471f'; ctx.lineWidth = 3; ctx.beginPath();        // water level line, or the river flow in the simulation
   const maxRise = Math.max(tl.peak, 0.5);
-  tl.rise.forEach((v, i) => { const px = x(i * TL_STEP), py = 8 + plotH - v / maxRise * plotH * 0.95; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+  if (simMode) tl.lag.forEach((v, i) => { const f = 0.1 + 0.9 * clamp(v / 6, 0, 3), px = x(i * TL_STEP), py = 8 + plotH - f / 3.7 * plotH * 0.95; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+  else tl.rise.forEach((v, i) => { const px = x(i * TL_STEP), py = 8 + plotH - v / maxRise * plotH * 0.95; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
   ctx.stroke();
   ctx.strokeStyle = '#223'; ctx.lineWidth = 1.5; ctx.beginPath();         // time cursor
   ctx.moveTo(x(tlT), 4); ctx.lineTo(x(tlT), 8 + plotH); ctx.stroke();
   ctx.fillStyle = '#556'; ctx.font = '20px system-ui, sans-serif';
   for (const h of [0, 12, 24, 36, 48]) ctx.fillText(h + 'h', clamp(x(h) - 10, 0, W - 34), H - 4);
   ctx.fillStyle = '#6aa6e6'; ctx.fillRect(W - 250, 12, 14, 14); ctx.fillStyle = '#334'; ctx.fillText('rain (mm/h)', W - 230, 25);
-  ctx.fillStyle = '#d6471f'; ctx.fillRect(W - 250, 34, 14, 14); ctx.fillStyle = '#334'; ctx.fillText('water rise', W - 230, 47);
+  ctx.fillStyle = simMode ? '#1e6bd6' : '#d6471f'; ctx.fillRect(W - 250, 34, 14, 14); ctx.fillStyle = '#334'; ctx.fillText(simMode ? 'river inflow' : 'water rise', W - 230, 47);
 }
 
 function updateTimelineText() {
   if (!tl) return;
+  if (simMode) {
+    $('clock').textContent = clockText(tlT);
+    $('tlInfo').textContent = 'Rain now ' + (rainAtT(Math.min(tlT, TL_HOURS - 1e-6)) * simRainMul).toFixed(1) + ' mm/h, so far ' + (rainSoFar(tlT) * simRainMul).toFixed(0) + ' mm.';
+    drawGraph(); return;
+  }
   const rise = levelAtT(tlT) - tl.base;
   $('clock').textContent = clockText(tlT);
   $('tlInfo').textContent = 'Rain now ' + rainAtT(tlT).toFixed(1) + ' mm/h, so far ' + rainSoFar(tlT).toFixed(0) + ' of ' + tl.total.toFixed(0) +
@@ -1592,18 +1924,24 @@ function setTimeline(idx) {
   $('tlStorm').value = String(tlIndex);
   $('tlSlider').value = '0';
   $('tlPlay').innerHTML = '&#9654; Play';
-  updateTimelineText();
+  if (simMode && world) resetSim(); else updateTimelineText();
 }
 function fillStormMenu() {
   const sel = $('tlStorm');
   sel.innerHTML = scenarios.map((sc, i) => '<option value="' + i + '">' + esc(sc.name) + ' (' + esc(sc.label) + ')</option>').join('');
   sel.value = String(clamp(tlIndex, 0, Math.max(0, scenarios.length - 1)));
 }
+function simSeek(t) {
+  if (!tl || !world.sim) return;
+  const target = clamp(t, 0, TL_HOURS) * 3600;
+  if (target < world.sim.t - 1) resetSim();                 // going back in time means starting the simulation again
+  simTarget = target; tlPlaying = false;
+}
 function manualMode() {                                   // the person took over: stop the storm timeline
   tlMode = false; tlPlaying = false;
   $('tlPlay').innerHTML = '&#9654; Play';
 }
-function seek(t) { if (!tl) return; tlT = clamp(t, 0, TL_HOURS); tlMode = true; stepTimeline(0); }
+function seek(t) { if (simMode) { simSeek(t); return; } if (!tl) return; tlT = clamp(t, 0, TL_HOURS); tlMode = true; stepTimeline(0); }
 
 let lastTlLevel = -1;
 function stepTimeline(dt) {                               // returns true while the timeline is driving the water
@@ -1629,6 +1967,12 @@ $('tlSpeed').addEventListener('change', (e) => { tlSpeed = parseFloat(e.target.v
 $('tlSlider').addEventListener('input', (e) => { tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Play'; seek(parseFloat(e.target.value)); });
 $('tlPlay').onclick = () => {
   if (!tl) return;
+  if (simMode) {
+    if (tlPlaying) { tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Play'; return; }
+    if (world.sim.t >= TL_HOURS * 3600 - 1) resetSim();
+    tlPlaying = true; simTarget = world.sim.t; $('tlPlay').innerHTML = '&#10074;&#10074; Pause';
+    return;
+  }
   if (tlPlaying) { tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Play'; return; }
   if (tlT >= TL_HOURS) tlT = 0;
   tlMode = true; tlPlaying = true; lastTlLevel = -1;
@@ -1736,10 +2080,13 @@ function updateWalk(dt) {
   const speed = (keys.has('shift') ? 3 : 1.3) * dt, sy = Math.sin(walkYaw), cy = Math.cos(walkYaw);
   walkPos.x = clamp(walkPos.x + (-sy * fwd + cy * side) * speed, -4.9, 4.9);
   walkPos.z = clamp(walkPos.z + (-cy * fwd - sy * side) * speed, -4.9, 4.9);
-  const ground = getHeight(walkPos.x, walkPos.z), wet = world.wetMask[cellOf(walkPos.x, walkPos.z)] === 1 && waterLevel > ground;
-  camera.position.set(walkPos.x, (wet ? waterLevel : ground) + EYE, walkPos.z);       // when flooded you float on the surface
+  const ground = getHeight(walkPos.x, walkPos.z);
+  let wet, surface, depth;
+  if (simMode) { const dm = simDepthAt(walkPos.x, walkPos.z); wet = dm >= SIM_WET; depth = wet ? dm : 0; surface = ground + depth * WORLD_PER_M; }
+  else { wet = world.wetMask[cellOf(walkPos.x, walkPos.z)] === 1 && waterLevel > ground; surface = wet ? waterLevel : ground; depth = wet ? (waterLevel - ground) / WORLD_PER_M : 0; }
+  camera.position.set(walkPos.x, surface + EYE, walkPos.z);       // when flooded you float on the surface
   camera.rotation.set(walkPitch, walkYaw, 0);
-  const depth = wet ? (waterLevel - ground) / WORLD_PER_M : 0, hud = $('walkHud');
+  const hud = $('walkHud');
   hud.className = depth >= 1 ? 'danger' : '';
   hud.innerHTML = (depth >= 1 ? '<b>DANGER</b> ' : '') + 'Water here: <b>' + depth.toFixed(1) + ' m</b> deep &middot; ground ' + worldToMetres(ground).toFixed(0) + ' m' +
     (tlMode && tl ? ' &middot; ' + esc(clockText(tlT)) : '') +
@@ -1760,6 +2107,115 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', () => keys.clear());
+
+
+/* ======================================================================
+   MAP PICKER (Leaflet is only downloaded when you open it)
+   ====================================================================== */
+const LEAFLET_CSS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+const LEAFLET_JS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+let leafletReady = null;
+const pick = { map: null, marker: null, rect: null, lat: null, lon: null };
+
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  if (!leafletReady) leafletReady = new Promise((resolve, reject) => {
+    const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = LEAFLET_CSS; document.head.appendChild(link);
+    const sc = document.createElement('script'); sc.src = LEAFLET_JS;
+    sc.onload = resolve;
+    sc.onerror = () => { leafletReady = null; reject(new Error('the map library could not be downloaded')); };
+    document.head.appendChild(sc);
+  });
+  return leafletReady;
+}
+function drawPick() {
+  if (pick.lat == null) return;
+  const km = parseInt($('pickWidth').value, 10);
+  $('pickWidthText').textContent = km + ' km';
+  const b = makeFrame(pick.lat, pick.lon, km * 1000).bbox(), bounds = [[b.south, b.west], [b.north, b.east]];
+  if (!pick.rect) pick.rect = L.rectangle(bounds, { color: '#d6471f', weight: 2, fillOpacity: 0.12 }).addTo(pick.map);
+  else pick.rect.setBounds(bounds);
+  if (!pick.marker) {
+    pick.marker = L.marker([pick.lat, pick.lon], { draggable: true }).addTo(pick.map);
+    pick.marker.on('dragend', () => { const p = pick.marker.getLatLng(); setPin(p.lat, p.lng); });
+  } else pick.marker.setLatLng([pick.lat, pick.lon]);
+  $('pickInfo').textContent = pick.lat.toFixed(4) + ', ' + pick.lon.toFixed(4) + ' (' + km + ' km wide)';
+  $('pickInfo').className = '';
+  $('pickUse').disabled = false;
+}
+function setPin(lat, lon) {
+  if (Math.abs(lat) > 80) { $('pickInfo').textContent = 'Too close to the poles for this map. Pick somewhere else.'; $('pickInfo').className = 'bad'; return; }
+  pick.lat = lat; pick.lon = ((lon + 540) % 360) - 180;                  // keep the longitude in -180..180 when the map is dragged around the world
+  drawPick();
+}
+async function openPicker() {
+  $('mapModal').style.display = 'block';
+  try { await loadLeaflet(); }
+  catch (err) { $('pickInfo').textContent = 'Could not open the map: ' + err.message + '. Type coordinates or a city instead.'; $('pickInfo').className = 'bad'; return; }
+  if (!pick.map) {
+    pick.map = L.map('pickMap', { worldCopyJump: true }).setView([20, 10], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(pick.map);
+    pick.map.on('click', (e) => setPin(e.latlng.lat, e.latlng.lng));
+  }
+  const c = parseCoordinates($('coords').value) || (currentCfg && currentCfg.kind === 'place' ? { lat: currentCfg.lat, lon: currentCfg.lon } : null);
+  if (c) {
+    const km = parseInt($('widthKm').value, 10) || 5;
+    $('pickWidth').value = String(clamp(km, 1, 20));
+    pick.map.setView([c.lat, c.lon], km <= 5 ? 12 : km <= 10 ? 11 : 10);
+    setPin(c.lat, c.lon);
+  }
+  setTimeout(() => pick.map.invalidateSize(), 50);
+}
+function closePicker() { $('mapModal').style.display = 'none'; }
+$('pickBtn').onclick = openPicker;
+$('pickCancel').onclick = closePicker;
+$('pickWidth').addEventListener('input', drawPick);
+$('pickUse').onclick = () => {
+  if (pick.lat == null) return;
+  const km = parseInt($('pickWidth').value, 10), sel = $('widthKm');
+  if (![...sel.options].some(o => parseInt(o.value, 10) === km)) {          // add a custom width such as 7 km to the menu
+    const o = document.createElement('option'); o.value = String(km); o.textContent = km + ' km';
+    const after = [...sel.options].find(x => parseInt(x.value, 10) > km);
+    sel.insertBefore(o, after || null);
+  }
+  sel.value = String(km);
+  $('coords').value = pick.lat.toFixed(4) + ', ' + pick.lon.toFixed(4);
+  closePicker();
+  goToPlace(pick.lat, pick.lon, km);
+};
+async function pickSearch() {
+  const text = $('pickSearch').value.trim();
+  if (!text || !pick.map) return;
+  $('pickInfo').textContent = 'Searching...'; $('pickInfo').className = 'muted';
+  try {
+    const hit = await geocode(text);
+    if (!hit) { $('pickInfo').textContent = 'No place found for "' + text + '".'; $('pickInfo').className = 'bad'; return; }
+    pick.map.setView([hit.lat, hit.lon], 12);
+    setPin(hit.lat, hit.lon);
+  } catch (err) { $('pickInfo').textContent = 'Search failed: ' + err.message; $('pickInfo').className = 'bad'; }
+}
+$('pickSearchBtn').onclick = pickSearch;
+$('pickSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') pickSearch(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('mapModal').style.display === 'block') closePicker(); });
+
+// ---- flood model controls ----
+$('simOn').addEventListener('change', (e) => { simMode = e.target.checked; applySimMode(); });
+$('simQ').addEventListener('input', (e) => { simQ = parseFloat(e.target.value); $('simQText').innerHTML = simQ + ' m&sup3;/s'; resetSim(); });
+$('simRain').addEventListener('input', (e) => { simRainMul = parseFloat(e.target.value); $('simRainText').textContent = simRainMul + 'x'; resetSim(); });
+$('srcBtn').onclick = () => {
+  placingSource = !placingSource;
+  $('srcBtn').textContent = placingSource ? 'Click the terrain...' : 'Move river inflow';
+};
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!placingSource || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  pointer.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(world.terrain)[0];
+  if (!hit) return;
+  simSrc = cellOf(hit.point.x, hit.point.z);
+  placingSource = false; $('srcBtn').textContent = 'Move river inflow';
+  placeSourceMarker(); resetSim();
+});
 
 // keep the 3D view clear of the control panel on wide screens by sliding the picture to the right
 function updateLayout() {
@@ -1806,7 +2262,7 @@ function stepWeather(dt) {
 if (new URLSearchParams(location.search).get('debug') === '1') {       // used by automated tests
   window.floodApp = { get buildings() { return buildings; }, get roadTiles() { return roadTiles; }, get data() { return data; },
                       get cfg() { return currentCfg; }, pick: (x, y) => { const b = buildingAt(x, y); selected = b; updateRoute(); return b && b.userData.name; },
-                      get route() { return route; }, get tl() { return tl; }, seek, stepTimeline, get walking() { return walking; },
+                      get route() { return route; }, get tl() { return tl; }, seek, stepTimeline, get walking() { return walking; }, get sim() { return world.sim; }, get simSrc() { return simSrc; }, setSim: (on) => { $('simOn').checked = on; simMode = on; applySimMode(); }, get peak() { return simPeak; },
                       screenOf: (i) => { const u = buildings[i].userData; const v = new THREE.Vector3(u.x, u.ground + u.height / 2, u.z).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, metresToWorld, worldToMetres, getHeight };
 }
 
@@ -1815,7 +2271,7 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   if (!world) return;
   world.water.material.uniforms.uTime.value = clock.elapsedTime;
-  if (!stepTimeline(dt)) stepWater();
+  if (simMode) stepSimMode(dt); else if (!stepTimeline(dt)) stepWater();
   stepWeather(dt);
   if (walking) updateWalk(dt); else { stepCamera(dt); controls.update(); }
   updateTip();
@@ -1827,7 +2283,10 @@ const params = new URLSearchParams(location.search);
 await goToSample();
 if (params.has('lat') && params.has('lon')) {
   const lat = parseFloat(params.get('lat')), lon = parseFloat(params.get('lon'));
-  const km = [2, 5, 10, 20].includes(parseInt(params.get('km'), 10)) ? parseInt(params.get('km'), 10) : 5;
+  const km = clamp(parseInt(params.get('km'), 10) || 5, 1, 20);
+  if (![...$('widthKm').options].some(o => parseInt(o.value, 10) === km)) {
+    const o = document.createElement('option'); o.value = String(km); o.textContent = km + ' km'; $('widthKm').appendChild(o);
+  }
   if (Math.abs(lat) <= 80 && Math.abs(lon) <= 180) {
     $('coords').value = lat + ', ' + lon;
     $('widthKm').value = String(km);
