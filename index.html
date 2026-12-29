@@ -54,7 +54,7 @@
   <h1>Flood Risk Visualiser</h1>
 
   <h2 style="margin-top:0">Place</h2>
-  <input id="coords" type="text" placeholder="latitude, longitude  (e.g. 13.0827, 80.2707)" style="width:100%;box-sizing:border-box">
+  <input id="coords" type="text" placeholder="City name, or latitude, longitude" style="width:100%;box-sizing:border-box">
   <div style="margin:5px 0">
     Area width
     <select id="widthKm">
@@ -62,8 +62,15 @@
       <option value="10">10 km</option><option value="20">20 km</option>
     </select>
   </div>
-  <button id="loadPlace">Load place</button><button id="loadSample">Sample map</button>
+  <button id="loadPlace">Search / load</button><button id="loadSample">Sample map</button>
   <div id="placeStatus" class="muted">Loading the sample map...</div>
+
+  <div class="muted" style="margin-top:2px">Try <a href="#" class="ex">Mumbai</a>, <a href="#" class="ex">Chennai</a>, <a href="#" class="ex">Venice, Italy</a> or <a href="#" class="ex">13.0827, 80.2707</a></div>
+
+  <h2>View</h2>
+  <label style="display:block"><input type="checkbox" id="night"> Night</label>
+  <label style="display:block;margin:3px 0"><input type="checkbox" id="cb"> Colour-blind-safe colours</label>
+  <div style="margin-top:4px"><button data-cam="top">Top view</button><button data-cam="street">Street level</button><button data-cam="reset">Reset view</button></div>
 
   <h2>Water</h2>
   <label>Water level: <b id="levelText">0.0 m</b> <span id="refText" class="muted"></span></label>
@@ -153,6 +160,11 @@ const RISK_LEVELS = [
   { name: 'Serious', color: 0xff8c1a },   // 30 to 70 %
   { name: 'Severe',  color: 0xe02424 },   // 70 % or more
 ];
+// colour-blind-safe set: differs in lightness as well as hue (yellow, pink, dark purple)
+const PALETTES = {
+  normal: { risk: [0xffd23f, 0xff8c1a, 0xe02424], roadFlood: 0xff5a36 },
+  safe:   { risk: [0xf0e442, 0xcc79a7, 0x4b0092], roadFlood: 0xe69f00 },
+};
 const RISK_SPLIT = [0.3, 0.7];
 const ROAD_COLOR = 0x333333, ROAD_FLOOD_COLOR = 0xff5a36;
 const BASE_Y = -0.35;
@@ -221,7 +233,7 @@ document.body.appendChild(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0.8, 0);
 controls.enableDamping = true;
-controls.minDistance = 4;
+controls.minDistance = 1.5;
 controls.maxDistance = 30;
 controls.maxPolarAngle = Math.PI / 2 - 0.03;
 
@@ -253,6 +265,10 @@ sky.renderOrder = -1;
 sky.frustumCulled = false;
 scene.add(sky);
 
+const SKY_NIGHT = { top: new THREE.Color(0x05081a), bottom: new THREE.Color(0x1b2745) };
+const tmpTop = new THREE.Color(), tmpBottom = new THREE.Color(), tmpStorm = new THREE.Color();
+const SUN_DAY = new THREE.Color(0xffffff), SUN_NIGHT = new THREE.Color(0x8fa3ff);
+const AMB_DAY = new THREE.Color(0xffffff), AMB_NIGHT = new THREE.Color(0x6677aa);
 const sun = new THREE.DirectionalLight(0xffffff, 2);
 sun.position.set(5, 10, 2);
 scene.add(sun);
@@ -432,6 +448,7 @@ function buildWater(group) {
   return { water, wetMask, wetData, wetTex };
 }
 
+const WINDOW_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xffe08a });
 function createBuilding(spec, group) {
   const T = BUILDING_TYPES[spec.type];
   const size = spec.size ?? T.size;
@@ -465,16 +482,39 @@ function createBuilding(spec, group) {
     extra = size * 0.18;
   }
 
+  // windows: small yellow rectangles on all four walls, only visible at night
+  const cols = size > 0.5 ? 3 : 2, rows = clamp(Math.floor(height / (size * 0.6)), 1, 5);
+  const ww = size * 0.13, wh = size * 0.13;
+  const lit = new THREE.InstancedMesh(new THREE.BoxGeometry(ww, wh, 0.012), WINDOW_MATERIAL, cols * rows * 4);
+  const dummy = new THREE.Object3D();
+  const rnd = seededRandom(Math.round(spec.x * 1000) * 7919 + Math.round(spec.z * 1000));
+  let wn = 0;
+  for (let side = 0; side < 4; side++) {
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      if (rnd() < 0.25) continue;                          // some windows stay dark
+      const u = ((c + 1) / (cols + 1) - 0.5) * size, y = (r + 1) / (rows + 1) * height;
+      const a = side * Math.PI / 2, off = size / 2 + 0.004;
+      dummy.position.set(Math.sin(a) * off + Math.cos(a) * u, y, Math.cos(a) * off - Math.sin(a) * u);
+      dummy.rotation.set(0, a, 0);
+      dummy.updateMatrix();
+      lit.setMatrixAt(wn++, dummy.matrix);
+    }
+  }
+  lit.count = wn;
+  lit.visible = night;
+  g.add(lit);
+
   const ground = getHeight(spec.x, spec.z);
   g.position.set(spec.x, ground, spec.z);
   group.add(g);
   g.userData = { name: spec.name, type: spec.type, label: T.label, critical: T.critical, height,
                  topY: ground + height + extra, baseColor: T.color, wallMat, x: spec.x, z: spec.z,
-                 ground, floodsAtM: Infinity };
+                 ground, floodsAtM: Infinity, windows: lit };
   return g;
 }
 
 const ROAD_OBJ = new THREE.Color(ROAD_COLOR), ROAD_FLOOD_OBJ = new THREE.Color(ROAD_FLOOD_COLOR);
+let night = false, nightTarget = 0, nightT = 0;
 function buildRoads(group, polylines, roadWidth) {
   let total = 0;
   for (const pl of polylines) for (let i = 1; i < pl.length; i++) total += Math.hypot(pl[i][0] - pl[i - 1][0], pl[i][1] - pl[i - 1][1]);
@@ -570,6 +610,7 @@ function buildWorld(cfg) {
   world = { group, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
             roadMesh: roads.mesh, markers, name: cfg.name };
   scenarios = cfg.scenarios;
+  world.group.traverse(o => { if (o.isInstancedMesh && o.material === WINDOW_MATERIAL) o.visible = night; });
 
   const slider = $('level');
   slider.max = metresToWorld(MAX_ELEV_M);
@@ -931,8 +972,19 @@ function parseOsm(elements, frame) {
   return { specs, roads };
 }
 
+async function geocode(query) {                      // turns a place name into coordinates (Nominatim, OpenStreetMap)
+  const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=' + encodeURIComponent(query);
+  const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, 15000);
+  if (!res.ok) throw new Error('search service answered HTTP ' + res.status);
+  const list = await res.json();
+  if (!Array.isArray(list) || !list.length) return null;
+  const lat = parseFloat(list[0].lat), lon = parseFloat(list[0].lon);
+  if (!isFinite(lat) || !isFinite(lon)) return null;
+  return { lat, lon, label: String(list[0].display_name || query).split(',').slice(0, 2).join(',').trim() };
+}
+
 function parseCoordinates(text) {
-  const m = String(text).match(/(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)/);
+  const m = String(text).match(/^\s*(-?\d+(?:\.\d+)?)\s*°?\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*°?\s*$/);
   if (!m) return null;
   const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
   if (!(Math.abs(lat) <= 80) || !(Math.abs(lon) <= 180)) return null;
@@ -946,7 +998,7 @@ function placeScenarios(baseM, maxM) {
   });
 }
 
-async function loadPlace(lat, lon, widthKm, setStatus) {
+async function loadPlace(lat, lon, widthKm, setStatus, label) {
   const frame = makeFrame(lat, lon, widthKm * 1000);
   setStatus('Fetching terrain tiles and OpenStreetMap data...', '');
   const [terrain, osm] = await Promise.allSettled([fetchTerrainGrid(frame, PLACE_GRID), fetchOsm(frame)]);
@@ -972,12 +1024,12 @@ async function loadPlace(lat, lon, widthKm, setStatus) {
 
   const baseM = Math.max(lo, 0);                         // sea level if the area reaches it, otherwise the lowest ground
   const cfg = {
-    kind: 'place', name: 'Place ' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ' (' + widthKm + ' km wide)',
+    kind: 'place', name: (label ? label + ' ' : 'Place ') + '(' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ', ' + widthKm + ' km wide)',
     lat, lon, widthKm, widthM: frame.widthM, minM, maxM, exaggeration, data: grid,
     buildingSpecs: specs, roads, roadWidth: 0.12, trees: false,
     scenarios: placeScenarios(baseM, maxM), refLevelM: baseM, refName: lo < 0 ? 'sea level' : 'the lowest ground',
     scenarioNote: 'Scenarios here are assumed water-level rises, not calculated from rainfall.',
-    credits: 'Elevation: Terrain Tiles on AWS Open Data (<a href="https://registry.opendata.aws/terrain-tiles" target="_blank" rel="noopener">registry.opendata.aws/terrain-tiles</a>). ' +
+    credits: (label ? 'Place search: Nominatim / &copy; OpenStreetMap contributors. ' : '') + 'Elevation: Terrain Tiles on AWS Open Data (<a href="https://registry.opendata.aws/terrain-tiles" target="_blank" rel="noopener">registry.opendata.aws/terrain-tiles</a>). ' +
              'Buildings and roads: &copy; OpenStreetMap contributors.',
   };
   const summary = 'Loaded ' + widthKm + ' km area. Elevation ' + lo.toFixed(0) + ' to ' + hi.toFixed(0) + ' m, ' +
@@ -1088,6 +1140,47 @@ function renderScenarioButtons() {
   box.appendChild(reset);
 }
 
+function renderLegend() {
+  $('legend').innerHTML = 'Risk = share of the building height under water: ' +
+    chip(RISK_LEVELS[1].color) + 'minor under 30 %, ' + chip(RISK_LEVELS[2].color) + 'serious 30 to 70 %, ' +
+    chip(RISK_LEVELS[3].color) + 'severe 70 % or more.';
+}
+function applyPalette(safe) {
+  const p = safe ? PALETTES.safe : PALETTES.normal;
+  p.risk.forEach((hex, i) => { RISK_LEVELS[i + 1].color = hex; });
+  ROAD_FLOOD_OBJ.setHex(p.roadFlood);
+  renderLegend();
+  if (world) updateFlooding();
+}
+$('cb').addEventListener('change', (e) => applyPalette(e.target.checked));
+$('night').addEventListener('change', (e) => {
+  night = e.target.checked; nightTarget = night ? 1 : 0;
+  if (world) world.group.traverse(o => { if (o.isInstancedMesh && o.material === WINDOW_MATERIAL) o.visible = night; });
+});
+
+// camera presets: the camera glides to the new view
+let camTween = null;
+function flyTo(pos, target) {
+  camTween = { p0: camera.position.clone(), t0: controls.target.clone(), p1: new THREE.Vector3(...pos), t1: new THREE.Vector3(...target), k: 0 };
+}
+function stepCamera(dt) {
+  if (!camTween) return;
+  camTween.k = Math.min(1, camTween.k + dt / 1.1);
+  const e = camTween.k * camTween.k * (3 - 2 * camTween.k);              // ease in and out
+  camera.position.lerpVectors(camTween.p0, camTween.p1, e);
+  controls.target.lerpVectors(camTween.t0, camTween.t1, e);
+  if (camTween.k >= 1) camTween = null;
+}
+for (const btn of document.querySelectorAll('[data-cam]')) {
+  btn.onclick = () => {
+    const kind = btn.dataset.cam;
+    if (kind === 'top') flyTo([0, 15, 0.01], [0, 0, 0]);
+    else if (kind === 'street') flyTo([0, getHeight(0, 4.3) + 0.55, 4.9], [0, getHeight(0, 0) + 0.45, 0]);
+    else flyTo([7.5, 6.5, 9.5], [0, 0.8, 0]);
+  };
+}
+controls.addEventListener('start', () => { camTween = null; });          // grabbing the view cancels a glide
+
 $('level').addEventListener('input', (e) => {
   targetLevel = parseFloat(e.target.value);             // dragging the slider takes over from a scenario
   rainTarget = 0; stormTarget = 0;
@@ -1128,12 +1221,12 @@ async function goToSample() {
   } finally { loading = false; }
 }
 
-async function goToPlace(lat, lon, widthKm) {
+async function goToPlace(lat, lon, widthKm, label) {
   if (loading) return;
   loading = true;
   $('loadPlace').disabled = true; $('loadSample').disabled = true;
   try {
-    const { cfg, summary, osmNote } = await loadPlace(lat, lon, widthKm, setStatus);
+    const { cfg, summary, osmNote } = await loadPlace(lat, lon, widthKm, setStatus, label);
     showMap(cfg, null);
     setStatus(summary + (osmNote ? ' ' + osmNote : ''), osmNote ? 'warn' : 'muted');
     history.replaceState(null, '', '?lat=' + lat + '&lon=' + lon + '&km=' + widthKm);
@@ -1145,15 +1238,31 @@ async function goToPlace(lat, lon, widthKm) {
   }
 }
 
-$('loadPlace').onclick = () => {
-  const c = parseCoordinates($('coords').value);
-  if (!c) { setStatus('Enter coordinates as "latitude, longitude", for example 13.0827, 80.2707 (latitude within 80 degrees).', 'bad'); return; }
-  goToPlace(c.lat, c.lon, parseInt($('widthKm').value, 10));
+$('loadPlace').onclick = async () => {
+  const text = $('coords').value.trim();
+  const km = parseInt($('widthKm').value, 10);
+  if (!text) { setStatus('Type a city name or "latitude, longitude".', 'bad'); return; }
+  const c = parseCoordinates(text);
+  if (c) { goToPlace(c.lat, c.lon, km); return; }
+  if (/^[-+\d.,;\s°]+$/.test(text)) { setStatus('Coordinates must look like 13.0827, 80.2707 (latitude within 80 degrees).', 'bad'); return; }
+  $('loadPlace').disabled = true;
+  setStatus('Searching for "' + text + '"...', '');
+  try {
+    const hit = await geocode(text);
+    if (!hit) { setStatus('No place found for "' + text + '". Try adding the country, or type coordinates.', 'bad'); return; }
+    if (Math.abs(hit.lat) > 80) { setStatus('That place is too close to the poles for this map.', 'bad'); return; }
+    $('coords').value = hit.lat.toFixed(4) + ', ' + hit.lon.toFixed(4);
+    $('loadPlace').disabled = false;
+    await goToPlace(hit.lat, hit.lon, km, hit.label);
+  } catch (err) {
+    setStatus('Place search failed: ' + err.message + '. You can still type coordinates.', 'bad');
+  } finally { $('loadPlace').disabled = false; }
 };
+for (const a of document.querySelectorAll('a.ex')) a.onclick = (e) => { e.preventDefault(); $('coords').value = a.textContent; $('loadPlace').click(); };
 $('coords').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loadPlace').click(); });
 $('loadSample').onclick = goToSample;
 
-$('legend').textContent = 'Risk = share of the building height under water: minor under 30 %, serious 30 to 70 %, severe 70 % or more.';
+renderLegend();
 
 // click or tap a building to see its name; a drag (orbiting) does not count as a click
 const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
@@ -1211,10 +1320,16 @@ addEventListener('resize', updateLayout);
    ====================================================================== */
 function stepWeather(dt) {
   storm += (stormTarget - storm) * Math.min(1, dt * 1.5);
-  sky.material.uniforms.uTop.value.lerpColors(SKY_SUNNY.top, SKY_STORM.top, storm);
-  sky.material.uniforms.uBottom.value.lerpColors(SKY_SUNNY.bottom, SKY_STORM.bottom, storm);
-  sun.intensity = 2 - 1.1 * storm;
-  ambient.intensity = 0.4 + 0.1 * storm;
+  nightT += (nightTarget - nightT) * Math.min(1, dt * 2.5);
+  const dark = 1 - 0.7 * nightT;                                          // storm clouds are darker at night
+  tmpTop.lerpColors(SKY_SUNNY.top, SKY_NIGHT.top, nightT).lerp(tmpStorm.copy(SKY_STORM.top).multiplyScalar(dark), storm);
+  tmpBottom.lerpColors(SKY_SUNNY.bottom, SKY_NIGHT.bottom, nightT).lerp(tmpStorm.copy(SKY_STORM.bottom).multiplyScalar(dark), storm);
+  sky.material.uniforms.uTop.value.copy(tmpTop);
+  sky.material.uniforms.uBottom.value.copy(tmpBottom);
+  sun.intensity = (2 - 1.1 * storm) * (1 - nightT) + 0.55 * nightT;
+  sun.color.lerpColors(SUN_DAY, SUN_NIGHT, nightT);
+  ambient.intensity = (0.4 + 0.1 * storm) * (1 - nightT) + 0.3 * nightT;
+  ambient.color.lerpColors(AMB_DAY, AMB_NIGHT, nightT);
 
   rainCount += (rainTarget - rainCount) * Math.min(1, dt * 2);
   const n = Math.min(MAX_DROPS, Math.round(rainCount));
@@ -1244,6 +1359,7 @@ renderer.setAnimationLoop(() => {
   world.water.material.uniforms.uTime.value = clock.elapsedTime;
   stepWater();
   stepWeather(dt);
+  stepCamera(dt);
   controls.update();
   updateTip();
   renderer.render(scene, camera);
