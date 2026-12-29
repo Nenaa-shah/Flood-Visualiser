@@ -5,41 +5,79 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>3D Flood Risk Visualiser</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe8ff;
+  :root { --ink: #1d2b36; --soft: #5b6872; --line: #dfe3e2; --paper: #fbfaf7; --fill: #eff1ee; --accent: #17697a; --accent-soft: #dcebec; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #e9ecea; color: var(--ink);
                font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  #ui { z-index: 5; position: fixed; top: 12px; left: 12px; width: 340px; max-height: calc(100vh - 24px);
-        overflow-y: auto; box-sizing: border-box; padding: 12px 14px;
-        background: rgba(255,255,255,0.93); border-radius: 10px; font-size: 13px; line-height: 1.4;
-        box-shadow: 0 2px 12px rgba(0,0,0,0.25); }
-  #ui h1 { font-size: 16px; margin: 0 0 8px; }
-  #ui h2 { font-size: 13px; margin: 12px 0 4px; }
-  #ui button, #mapModal button { font: inherit; padding: 4px 9px; margin: 0 4px 4px 0; border: 1px solid #98a;
-               border-radius: 6px; background: #f4f6fb; cursor: pointer; }
-  #ui button:hover, #mapModal button:hover { background: #e3e9f7; }
+  #ui { z-index: 5; position: fixed; top: 12px; left: 12px; width: 340px; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
+        overflow-y: auto; box-sizing: border-box; padding: 14px 16px; background: var(--paper); border-radius: 12px;
+        font-size: 13px; line-height: 1.45; box-shadow: 0 1px 2px rgba(29,43,54,0.12), 0 10px 32px rgba(29,43,54,0.18); scrollbar-width: thin; }
+  #ui header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #ui h1 { font-size: 17px; letter-spacing: -0.01em; margin: 0; }
+  #ui h2 { font-size: 13px; font-weight: 650; margin: 16px 0 6px; }
+  #ui button, #mapModal button, #walkHud button { font: inherit; color: var(--ink); padding: 5px 10px; margin: 0 4px 5px 0; border: 1px solid #c3cbcc;
+               border-radius: 7px; background: #fff; cursor: pointer; }
+  #ui button:hover, #mapModal button:hover, #walkHud button:hover { background: var(--accent-soft); border-color: var(--accent); }
   #ui button:disabled { opacity: 0.5; cursor: default; }
-  #ui input[type=text], #ui select { font: inherit; padding: 4px 6px; border: 1px solid #aab; border-radius: 6px; }
-  #ui table { border-collapse: collapse; width: 100%; font-size: 12px; }
-  #ui th, #ui td { padding: 3px 4px; text-align: center; border-bottom: 1px solid #e2e5ee; }
+  #ui button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #ui button.main:hover { background: #10525f; }
+  #ui :focus-visible, #mapModal :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #ui input[type=text], #ui input[type=date], #ui select { font: inherit; color: var(--ink); background: #fff; padding: 5px 7px; border: 1px solid #c3cbcc; border-radius: 7px; }
+  #ui input[type=range], #ui input[type=checkbox] { accent-color: var(--accent); }
+  #ui input[type=range] { width: 100%; margin: 4px 0; }
+  #ui a { color: var(--accent); }
+  #ui label.row { display: block; margin: 5px 0; }
+  #ui table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+  #ui th, #ui td { padding: 5px 4px; text-align: center; border-bottom: 1px solid var(--line); }
+  #ui th { font-weight: 600; color: var(--soft); }
   #ui th:first-child, #ui td:first-child { text-align: left; }
   #ui ol { margin: 4px 0 0 18px; padding: 0; }
-  #ui li { margin-bottom: 3px; }
+  #ui li { margin-bottom: 5px; }
+  #ui button#panelToggle { border: 0; background: none; color: var(--accent); padding: 3px 6px; margin: 0 -6px 0 0; }
+  #ui.closed { overflow: hidden; }
+  #ui.closed #panelBody, #ui.closed #placeStatus { display: none; }
+  #scenarios { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  #ui #scenarios button { margin: 0; padding: 8px 4px; font-weight: 600; line-height: 1.25; }
+  #ui #scenarios button.reset { grid-column: 1 / -1; padding: 4px; font-weight: 400; background: none; }
+  #ui #scenarios button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .levelLine { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 14px; }
+  .levelLine b { font-size: 17px; font-variant-numeric: tabular-nums; }
+  .riskHead { font-size: 13px; } .riskHead b { font-size: 26px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-right: 3px; }
+  .riskBar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: #d5dbd9; margin: 5px 0 7px; }
+  .riskBar i { display: block; transition: width 0.3s; box-shadow: inset -1px 0 0 var(--paper); }
+  .riskKey { display: flex; justify-content: space-between; }
+  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 9px 0 0; }
+  .facts div { background: var(--fill); border-radius: 8px; padding: 7px 8px; line-height: 1.25; }
+  .facts b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; } .facts span { font-size: 11px; color: var(--soft); }
+  #ui details { border-top: 1px solid var(--line); } #ui details:first-of-type { margin-top: 14px; }
+  #ui summary { cursor: pointer; padding: 9px 0; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+  #ui summary::-webkit-details-marker { display: none; }
+  #ui summary::after { content: ''; width: 6px; height: 6px; margin: 4px 4px 0; border: solid var(--soft); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  #ui details[open] > summary::after { transform: rotate(225deg); margin-top: 8px; }
+  #ui details > div { padding-bottom: 12px; }
+  @media (max-width: 700px) {
+    #ui { top: auto; bottom: 0; left: 0; width: 100%; max-height: 48vh; border-radius: 14px 14px 0 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+    #ui button, #ui select, #ui input[type=text] { min-height: 36px; }
+    #ui input[type=text], #ui input[type=date], #ui select { font-size: 16px; }
+    #walkHud { bottom: auto !important; top: 12px; width: calc(100% - 48px); }
+  }
+  @media (prefers-reduced-motion: reduce) { .riskBar i { transition: none; } }
   .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 3px; vertical-align: -1px; }
-  .muted { color: #667; }
+  .muted { color: var(--soft); }
   .warn { color: #a45a00; }
   .bad { color: #b00020; }
   .tag { font-size: 11px; background: #ffe3e3; color: #a11; border-radius: 4px; padding: 0 4px; }
   #tip { position: fixed; display: none; pointer-events: none; z-index: 5; transform: translate(-50%, -100%);
-         background: rgba(20,24,36,0.92); color: #fff; padding: 7px 10px; border-radius: 8px; font-size: 12px;
+         background: rgba(29,43,54,0.92); color: #fff; padding: 7px 10px; border-radius: 8px; font-size: 12px;
          line-height: 1.4; white-space: nowrap; box-shadow: 0 2px 10px rgba(0,0,0,0.35); }
   #tip b { font-size: 13px; }
   #tip::after { content: ''; position: absolute; left: 50%; bottom: -6px; margin-left: -6px;
-                border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(20,24,36,0.92); }
-  #graph { display: block; width: 312px; height: 95px; background: #f6f8fc; border-radius: 6px; margin: 4px 0; }
+                border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(29,43,54,0.92); }
+  #graph { display: block; width: 100%; height: 95px; background: var(--fill); border-radius: 6px; margin: 4px 0; }
   #clock { font-weight: 600; margin-top: 4px; }
   #walkHud { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: none; z-index: 6;
-             background: rgba(20,24,36,0.88); color: #fff; padding: 8px 14px; border-radius: 10px; font-size: 13px; text-align: center; }
+             background: rgba(29,43,54,0.88); color: #fff; padding: 8px 14px; border-radius: 10px; font-size: 13px; text-align: center; }
   #walkHud.danger { background: rgba(160,20,30,0.92); }
-  #walkHud button { margin-left: 8px; }
+  #ui #walkHud button, #walkHud button { margin: 6px 0 0 8px; }
   #mapModal { position: fixed; inset: 0; z-index: 20; background: rgba(10,14,24,0.55); display: none; }
   #mapModal .box { position: absolute; inset: 3%; background: #fff; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
   #mapModal .bar { padding: 8px 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; background: #f3f5fa; }
@@ -49,7 +87,7 @@
   #wipe::before { content: ''; position: absolute; left: 10px; width: 2px; top: 0; bottom: 0; background: #fff; box-shadow: 0 0 5px rgba(0,0,0,0.7); }
   #wipe::after { content: '\2194'; position: absolute; top: 50%; left: 0; width: 22px; height: 22px; margin-top: -11px; border-radius: 50%;
                  background: #fff; text-align: center; line-height: 22px; font-size: 14px; box-shadow: 0 1px 6px rgba(0,0,0,0.5); }
-  .wipeLabel { position: fixed; top: 10px; z-index: 4; background: rgba(20,24,36,0.82); color: #fff; padding: 3px 9px; border-radius: 6px;
+  .wipeLabel { position: fixed; top: 10px; z-index: 4; background: rgba(29,43,54,0.82); color: #fff; padding: 3px 9px; border-radius: 6px;
                font-size: 12px; display: none; pointer-events: none; max-width: 40vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #cmpTable td:nth-child(2), #cmpTable td:nth-child(3) { text-align: center; }
   #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
@@ -87,112 +125,118 @@
 </div>
 
 <div id="ui">
-  <h1>Flood Risk Visualiser</h1>
+  <header><h1>Flood Risk Visualiser</h1><button id="panelToggle" aria-expanded="true" aria-controls="panelBody">Hide</button></header>
+  <div id="placeStatus" class="muted" role="status">Loading the sample map...</div>
 
-  <h2 style="margin-top:0">Place</h2>
-  <input id="coords" type="text" placeholder="City name, or latitude, longitude" style="width:100%;box-sizing:border-box">
-  <div style="margin:5px 0">
-    Area width
-    <select id="widthKm">
-      <option value="2">2 km</option><option value="5" selected>5 km</option>
-      <option value="10">10 km</option><option value="20">20 km</option>
-    </select>
-  </div>
-  <button id="loadPlace">Search / load</button><button id="pickBtn">Pick on map</button><button id="loadSample">Sample map</button>
-  <div id="placeStatus" class="muted">Loading the sample map...</div>
-
-  <div class="muted" style="margin-top:2px">Try <a href="#" class="ex">Mumbai</a>, <a href="#" class="ex">Chennai</a>, <a href="#" class="ex">Venice, Italy</a> or <a href="#" class="ex">13.0827, 80.2707</a></div>
-
-  <h2>View</h2>
-  <label style="display:block"><input type="checkbox" id="night"> Night</label>
-  <label style="display:block;margin:3px 0"><input type="checkbox" id="cb"> Colour-blind-safe colours</label>
-  <label style="display:block;margin:3px 0">Terrain surface:
-    <select id="surface"><option value="colours">Height colours</option><option value="satellite">Satellite photo</option><option value="street">Street map</option></select>
-  </label>
-  <div id="surfaceInfo" class="muted"></div>
-  <label style="display:block;margin:3px 0"><input type="checkbox" id="trueSize"> True-size building shapes <span class="muted">(otherwise small ones are enlarged)</span></label>
-  <div style="margin-top:4px"><button data-cam="top">Top view</button><button data-cam="street">Street level</button><button data-cam="reset">Reset view</button><button id="walkBtn">Walk mode</button></div>
-
-  <h2>Water</h2>
-  <label>Water level: <b id="levelText">0.0 m</b> <span id="refText" class="muted"></span></label>
-  <input id="level" type="range" min="0" max="2.7" step="0.01" value="0" style="width:100%">
-  <label style="display:block;margin-top:4px">
-    <input type="checkbox" id="flow" checked> Flow mode <span class="muted">(water must reach a place from the map edge)</span>
-  </label>
-  <label style="display:block;margin-top:4px">Vertical exaggeration: <b id="exagText">15x</b></label>
-  <input id="exag" type="range" min="1" max="40" step="1" value="15" style="width:100%">
-
-  <h2>Flood model</h2>
-  <label style="display:block"><input type="checkbox" id="simOn"> <b>Flowing water</b> (simulation)</label>
-  <div class="muted">Off: the water level simply rises. On: rain and a river feed a shallow-water simulation, so water runs downhill, pools and spreads over time.</div>
-  <div id="simBox" style="display:none;margin-top:4px">
-    <label>River flow at its peak: <b id="simQText">500 m&sup3;/s</b></label>
-    <input id="simQ" type="range" min="0" max="2000" step="25" value="500" style="width:100%">
-    <label>Rain on the land: <b id="simRainText">1x</b></label>
-    <input id="simRain" type="range" min="0" max="10" step="0.5" value="1" style="width:100%">
-    <div style="margin-top:4px"><button id="srcBtn">Move river inflow</button> <span id="srcInfo" class="muted"></span></div>
-    <div class="muted">Press Play in the storm timeline below to run it. Use the Storm timeline menu to choose the rain.</div>
-  </div>
-
-  <h2>Storm timeline</h2>
-  <select id="tlStorm" style="max-width:100%"></select>
-  <div style="margin-top:4px">
-    <button id="tlPlay">&#9654; Play</button>
-    <select id="tlSpeed"><option value="1">Slow</option><option value="2" selected>Normal</option><option value="5">Fast</option></select>
-  </div>
-  <div id="clock">Press Play</div>
-  <canvas id="graph" width="624" height="190"></canvas>
-  <input id="tlSlider" type="range" min="0" max="48" step="0.1" value="0" style="width:100%">
-  <div id="tlInfo" class="muted"></div>
-
-  <h2>Real rainfall</h2>
-  <select id="rainSrc">
-    <option value="forecast">Forecast: wettest 2 days of the next week</option>
-    <option value="past">A past storm (pick a date)</option>
-  </select>
-  <input id="rainDate" type="date" style="display:none;margin-top:4px">
-  <div style="margin-top:4px"><button id="rainBtn">Fetch rainfall</button></div>
-  <div id="rainStatus" class="muted">Needs a real place: search a city above first.</div>
-
+  <div id="panelBody">
   <h2>Scenarios</h2>
   <div id="scenarios"></div>
-  <div id="scenarioNote" class="muted"></div>
+
+  <label class="levelLine" for="level"><span>Water level</span><span><b id="levelText">0.0 m</b> <span id="refText" class="muted"></span></span></label>
+  <input id="level" type="range" min="0" max="2.7" step="0.01" value="0">
 
   <h2>Current risk</h2>
   <div id="stats"></div>
-  <div id="simStats" class="muted"></div>
-  <div id="legend" class="muted" style="margin-top:4px"></div>
+  <div id="simStats" class="muted" style="margin-top:6px"></div>
 
-  <h2>Scenario comparison</h2>
-  <div id="compare"></div>
+  <details id="secTimeline"><summary>Storm timeline</summary><div>
+    <select id="tlStorm" aria-label="Storm" style="width:100%"></select>
+    <div style="margin-top:6px">
+      <button id="tlPlay" class="main">&#9654; Play</button>
+      <select id="tlSpeed" aria-label="Speed"><option value="1">Slow</option><option value="2" selected>Normal</option><option value="5">Fast</option></select>
+    </div>
+    <div id="clock">Press Play</div>
+    <canvas id="graph" width="624" height="190"></canvas>
+    <input id="tlSlider" type="range" min="0" max="48" step="0.1" value="0" aria-label="Hour of the storm">
+    <div id="tlInfo" class="muted"></div>
+  </div></details>
 
-  <h2>Most vulnerable buildings</h2>
-  <div id="vulnerable"></div>
+  <details id="secPlace"><summary>Place</summary><div>
+    <input id="coords" type="text" aria-label="Place" placeholder="City name, or latitude, longitude" style="width:100%;box-sizing:border-box">
+    <div style="margin:6px 0">
+      Area width
+      <select id="widthKm" aria-label="Area width">
+        <option value="2">2 km</option><option value="5" selected>5 km</option>
+        <option value="10">10 km</option><option value="20">20 km</option>
+      </select>
+    </div>
+    <button id="loadPlace" class="main">Search / load</button><button id="pickBtn">Pick on map</button><button id="loadSample">Sample map</button>
+    <div class="muted">Try <a href="#" class="ex">Mumbai</a>, <a href="#" class="ex">Chennai</a>, <a href="#" class="ex">Venice, Italy</a> or <a href="#" class="ex">13.0827, 80.2707</a></div>
+  </div></details>
 
-  <h2>Compare and share</h2>
-  <label style="display:block"><input type="checkbox" id="cmpOn"> <b>Compare two situations</b> (wipe)</label>
-  <div id="cmpBox" style="display:none;margin-top:4px">
-    <div>Left (A): <select id="cmpA" style="max-width:240px"></select></div>
-    <div style="margin-top:3px">Right (B): <select id="cmpB" style="max-width:240px"></select></div>
-    <input id="cmpSplit" type="range" min="3" max="97" step="1" value="50" style="width:100%;margin-top:4px">
-    <div class="muted">Drag the white bar over the 3D view, or use this slider. Live simulation is paused while comparing.</div>
-    <div id="cmpTable" style="margin-top:4px"></div>
+  <details id="secView"><summary>View</summary><div>
+    <div><button data-cam="reset">Reset view</button><button data-cam="top">Top view</button><button data-cam="street">Street level</button><button id="walkBtn">Walk mode</button></div>
+    <label class="row"><input type="checkbox" id="night"> Night</label>
+    <label class="row"><input type="checkbox" id="cb"> Colour-blind-safe colours</label>
+    <label class="row"><input type="checkbox" id="trueSize"> True-size building shapes <span class="muted">(otherwise small ones are enlarged)</span></label>
+    <label class="row">Terrain surface
+      <select id="surface"><option value="colours">Height colours</option><option value="satellite">Satellite photo</option><option value="street">Street map</option></select>
+    </label>
+    <div id="surfaceInfo" class="muted"></div>
+    <label class="row" for="exag">Vertical exaggeration: <b id="exagText">15x</b></label>
+    <input id="exag" type="range" min="1" max="40" step="1" value="15">
+  </div></details>
+
+  <details id="secModel"><summary>Flood model</summary><div>
+    <label class="row"><input type="checkbox" id="flow" checked> Flow mode <span class="muted">(water must reach a place from the map edge)</span></label>
+    <label class="row"><input type="checkbox" id="simOn"> <b>Flowing water</b> (simulation)</label>
+    <div class="muted">Off: the water level simply rises. On: rain and a river feed a shallow-water simulation, so water runs downhill, pools and spreads over time.</div>
+    <div id="simBox" style="display:none;margin-top:6px">
+      <label for="simQ">River flow at its peak: <b id="simQText">500 m&sup3;/s</b></label>
+      <input id="simQ" type="range" min="0" max="2000" step="25" value="500">
+      <label for="simRain">Rain on the land: <b id="simRainText">1x</b></label>
+      <input id="simRain" type="range" min="0" max="10" step="0.5" value="1">
+      <div style="margin-top:4px"><button id="srcBtn">Move river inflow</button> <span id="srcInfo" class="muted"></span></div>
+      <div class="muted">Press Play in the storm timeline above to run it. Use the menu there to choose the rain.</div>
+    </div>
+  </div></details>
+
+  <details id="secRain"><summary>Real rainfall</summary><div>
+    <select id="rainSrc" aria-label="Rainfall source" style="max-width:100%">
+      <option value="forecast">Forecast: wettest 2 days of the next week</option>
+      <option value="past">A past storm (pick a date)</option>
+    </select>
+    <input id="rainDate" type="date" aria-label="Storm date" style="display:none;margin-top:4px">
+    <div style="margin-top:6px"><button id="rainBtn">Fetch rainfall</button></div>
+    <div id="rainStatus" class="muted">Needs a real place: open Place and search a city first.</div>
+  </div></details>
+
+  <details id="secVulnerable"><summary>Most vulnerable buildings</summary><div>
+    <div class="muted">Numbered pins on the model mark the top three.</div>
+    <div id="vulnerable"></div>
+  </div></details>
+
+  <details id="secCompare"><summary>Compare scenarios</summary><div>
+    <div id="compare"></div>
+    <div id="scenarioNote" class="muted" style="margin-top:4px"></div>
+    <label class="row" style="margin-top:10px"><input type="checkbox" id="cmpOn"> <b>Compare two situations</b> (wipe)</label>
+    <div id="cmpBox" style="display:none;margin-top:4px">
+      <div>Left (A): <select id="cmpA" style="max-width:230px"></select></div>
+      <div style="margin-top:4px">Right (B): <select id="cmpB" style="max-width:230px"></select></div>
+      <input id="cmpSplit" type="range" min="3" max="97" step="1" value="50" aria-label="Position of the dividing bar">
+      <div class="muted">Drag the white bar over the 3D view, or use this slider. Live simulation is paused while comparing.</div>
+      <div id="cmpTable" style="margin-top:4px"></div>
+    </div>
+    <div style="margin-top:6px">
+      <input id="snapName" type="text" aria-label="Snapshot name" placeholder="Snapshot name (optional)" style="width:150px">
+      <button id="snapBtn">Save snapshot</button>
+    </div>
+    <div class="muted">A snapshot keeps the current water (level or simulation) so you can compare it later. Up to 6 are kept.</div>
+  </div></details>
+
+  <details id="secShare"><summary>Share and report</summary><div>
+    <button id="pngBtn">Save picture</button><button id="shareBtn">Copy share link</button><button id="csvBtn">Download CSV</button><button id="reportBtn">Download report</button>
+    <input id="shareUrl" type="text" readonly aria-label="Share link" style="display:none;width:100%;box-sizing:border-box;margin-top:3px;font-size:11px">
+    <div id="shareInfo" class="muted"></div>
+  </div></details>
+
+  <details id="secAbout"><summary>About the numbers</summary><div>
+    <div id="legend" class="muted"></div>
+    <p id="credits" class="muted" style="margin:8px 0 0"></p>
+    <p class="muted" style="margin:8px 0 0"><b>Click or tap a building</b> for its name, risk, people and evacuation route. Drag to orbit, scroll to zoom, right-drag to pan.</p>
+  </div></details>
+  <p class="muted" style="margin:10px 0 0">A learning project, not a flood forecast. Water levels and rainfall scenarios are assumptions.</p>
   </div>
-  <div style="margin-top:4px">
-    <input id="snapName" type="text" placeholder="Snapshot name (optional)" style="width:150px">
-    <button id="snapBtn">Save snapshot</button>
-  </div>
-  <div class="muted">A snapshot keeps the current water (level or simulation) so you can compare it later. Up to 6 are kept.</div>
-  <div style="margin-top:4px"><button id="pngBtn">Save picture</button><button id="shareBtn">Copy share link</button></div>
-  <input id="shareUrl" type="text" readonly style="display:none;width:100%;box-sizing:border-box;margin-top:3px;font-size:11px">
-  <div id="shareInfo" class="muted"></div>
-
-  <h2>Report</h2>
-  <button id="csvBtn">Download CSV</button><button id="reportBtn">Download report</button>
-
-  <p id="credits" class="muted" style="margin:10px 0 0"></p>
-  <p class="muted" style="margin:6px 0 0"><b>Click or tap a building</b> for its name, risk, people and evacuation route. Drag to orbit, scroll to zoom, right-drag to pan.
-    Water levels and rainfall scenarios are assumptions, not a flood forecast.</p>
 </div>
 
 <script type="module">
@@ -231,9 +275,9 @@ const PLACE_SCENARIOS = [
 ];
 
 const BUILDING_TYPES = {
-  house:    { label: 'House',    size: 0.50, height: 0.50, placeSize: 0.16, defaultHeightM: 7,  color: 0xe8dcc8, critical: false, residents: 4 },
-  shop:     { label: 'Shop',     size: 0.60, height: 0.55, placeSize: 0.20, defaultHeightM: 6,  color: 0xc9d6e8, critical: false, residents: 5 },
-  school:   { label: 'School',   size: 0.90, height: 0.60, placeSize: 0.28, defaultHeightM: 10, color: 0xf3e6a8, critical: true,  residents: 200 },
+  house:    { label: 'House',    size: 0.50, height: 0.50, placeSize: 0.16, defaultHeightM: 7,  color: 0xf3eadb, critical: false, residents: 4 },
+  shop:     { label: 'Shop',     size: 0.60, height: 0.55, placeSize: 0.20, defaultHeightM: 6,  color: 0xe2e9ec, critical: false, residents: 5 },
+  school:   { label: 'School',   size: 0.90, height: 0.60, placeSize: 0.28, defaultHeightM: 10, color: 0xf0e8d2, critical: true,  residents: 200 },
   hospital: { label: 'Hospital', size: 0.80, height: 0.80, placeSize: 0.30, defaultHeightM: 18, color: 0xffffff, critical: true,  residents: 250 },
 };
 
@@ -264,8 +308,17 @@ const PALETTES = {
   safe:   { risk: [0xf0e442, 0xcc79a7, 0x4b0092], roadFlood: 0xe69f00 },
 };
 const RISK_SPLIT = [0.3, 0.7];
-const ROAD_COLOR = 0x333333, ROAD_FLOOD_COLOR = 0xff5a36;
-const BASE_Y = -0.35;
+// both in real metres, so stretching the map (vertical exaggeration) never changes a rating
+function riskFromDepth(depthM, heightM) {
+  if (depthM <= 0) return 0;
+  const share = depthM / heightM;
+  return share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
+}
+const ROAD_FLOOD_COLOR = 0xff5a36;
+const BASE_Y = -0.5;
+// what draws on top of what: water first, then risk colours, so the water never tints them
+const ORDER = { water: 1, risk: 2, rain: 3, badge: 4, route: 5 };
+const LAYER_BADGE = 1, LAYER_RISK = 2;   // badges and outlines are hidden in walk mode; neither layer reacts to clicks
 
 /* ======================================================================
    2. SMALL HELPERS
@@ -322,26 +375,32 @@ const scene = new THREE.Scene();
 
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 1000);
 camera.position.set(7.5, 6.5, 9.5);
+camera.layers.enable(LAYER_BADGE); camera.layers.enable(LAYER_RISK);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;                       // nothing that casts a shadow moves, so it is redrawn only when a map is built
 document.body.appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 0.8, 0);
+controls.target.set(0, 0.5, 0);
 controls.enableDamping = true;
 controls.minDistance = 1.5;
-controls.maxDistance = 30;
+controls.maxDistance = 40;
 controls.maxPolarAngle = Math.PI / 2 - 0.03;
 
-const SKY_SUNNY = { top: new THREE.Color(0x3a8dde), bottom: new THREE.Color(0xcfe8ff) };
-const SKY_STORM = { top: new THREE.Color(0x353d49), bottom: new THREE.Color(0x8d99a6) };
+const SKY_SUNNY = { top: new THREE.Color(0x6fa9cf), bottom: new THREE.Color(0xe9ecea) };
+const SKY_STORM = { top: new THREE.Color(0x3d4854), bottom: new THREE.Color(0x9aa5ad) };
+const SUN_DIR = new THREE.Vector3(-5, 9, 5.5).normalize();
 const sky = new THREE.Mesh(
   new THREE.SphereGeometry(400, 32, 16),
   new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false,
-    uniforms: { uTop: { value: SKY_SUNNY.top.clone() }, uBottom: { value: SKY_SUNNY.bottom.clone() } },
+    uniforms: { uTop: { value: SKY_SUNNY.top.clone() }, uBottom: { value: SKY_SUNNY.bottom.clone() },
+                uSunDir: { value: SUN_DIR }, uGlow: { value: 1 }, uStars: { value: 0 } },
     vertexShader: `
       varying vec3 vDir;
       void main() {
@@ -351,10 +410,20 @@ const sky = new THREE.Mesh(
     fragmentShader: `
       uniform vec3 uTop;
       uniform vec3 uBottom;
+      uniform vec3 uSunDir;
+      uniform float uGlow, uStars;
       varying vec3 vDir;
+      float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
       void main() {
-        float t = smoothstep(-0.05, 0.6, vDir.y);
-        gl_FragColor = vec4(mix(uBottom, uTop, t), 1.0);
+        vec3 d = normalize(vDir);
+        vec3 col = mix(uBottom, uTop, smoothstep(-0.02, 0.62, d.y));
+        col *= 1.0 - 0.13 * smoothstep(0.0, -0.9, d.y);                    // the backdrop darkens gently towards the floor
+        float s = max(dot(d, uSunDir), 0.0);
+        col += vec3(1.0, 0.82, 0.55) * (pow(s, 6.0) * 0.12 + pow(s, 90.0) * 0.35) * uGlow;
+        vec3 cell = floor(d * 110.0);
+        float star = step(0.9965, hash(cell)) * smoothstep(0.42, 0.05, length(fract(d * 110.0) - 0.5));
+        col += vec3(0.85, 0.9, 1.0) * star * uStars * smoothstep(0.02, 0.3, d.y);
+        gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
       }`
   })
@@ -363,15 +432,35 @@ sky.renderOrder = -1;
 sky.frustumCulled = false;
 scene.add(sky);
 
-const SKY_NIGHT = { top: new THREE.Color(0x05081a), bottom: new THREE.Color(0x1b2745) };
+const SKY_NIGHT = { top: new THREE.Color(0x060a1c), bottom: new THREE.Color(0x232f4d) };
 const tmpTop = new THREE.Color(), tmpBottom = new THREE.Color(), tmpStorm = new THREE.Color();
-const SUN_DAY = new THREE.Color(0xffffff), SUN_NIGHT = new THREE.Color(0x8fa3ff);
-const AMB_DAY = new THREE.Color(0xffffff), AMB_NIGHT = new THREE.Color(0x6677aa);
-const sun = new THREE.DirectionalLight(0xffffff, 2);
-sun.position.set(5, 10, 2);
+const SUN_DAY = new THREE.Color(0xfff0d8), SUN_NIGHT = new THREE.Color(0x9db2ff);
+const AMB_DAY = new THREE.Color(0xe6f0fa), AMB_NIGHT = new THREE.Color(0x7f92cc);
+const sun = new THREE.DirectionalLight(0xffffff, 2.5);
+sun.position.copy(SUN_DIR).multiplyScalar(22);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = sun.shadow.camera.bottom = -9;
+sun.shadow.camera.right = sun.shadow.camera.top = 9;
+sun.shadow.camera.near = 1; sun.shadow.camera.far = 45;
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.025; sun.shadow.radius = 4;
 scene.add(sun);
-const ambient = new THREE.AmbientLight(0xffffff, 0.4);
+const ambient = new THREE.HemisphereLight(0xffffff, 0xb7a58c, 1.4);
 scene.add(ambient);
+
+// the model stands on a wooden plinth, and the backdrop catches its shadow
+{
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(10.7, 0.2, 10.7), new THREE.MeshStandardMaterial({ color: 0x4a3a30, roughness: 0.7 }));
+  plinth.position.y = BASE_Y - 0.1;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ color: 0x1c2733, opacity: 0.24 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = BASE_Y - 0.2;
+  plinth.castShadow = plinth.receiveShadow = floor.receiveShadow = true;
+  scene.add(plinth, floor);
+}
+
+// uniforms shared by both kinds of water
+const WATER = { uTime: { value: 0 }, uLight: { value: new THREE.Color(1, 1, 1) }, uSun: { value: 1 }, uRain: { value: 0 }, uDeepM: { value: 10 },
+                uSunDir: { value: SUN_DIR }, uSkyTop: sky.material.uniforms.uTop, uSkyBottom: sky.material.uniforms.uBottom };
 
 /* ======================================================================
    5. RAIN (also the same for every map)
@@ -379,8 +468,8 @@ scene.add(ambient);
 const MAX_DROPS = 4000, RAIN_TOP = 7;
 const dropX = new Float32Array(MAX_DROPS), dropY = new Float32Array(MAX_DROPS), dropZ = new Float32Array(MAX_DROPS);
 function resetDrop(i, anyHeight) {
-  dropX[i] = (Math.random() - 0.5) * 13;
-  dropZ[i] = (Math.random() - 0.5) * 13;
+  dropX[i] = (Math.random() - 0.5) * 9.9;
+  dropZ[i] = (Math.random() - 0.5) * 9.9;
   dropY[i] = anyHeight ? Math.random() * RAIN_TOP : RAIN_TOP;
 }
 for (let i = 0; i < MAX_DROPS; i++) resetDrop(i, true);
@@ -390,10 +479,11 @@ rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
 rainGeo.setDrawRange(0, 0);
 const rain = new THREE.LineSegments(
   rainGeo,
-  new THREE.LineBasicMaterial({ color: 0xb8d4ff, transparent: true, opacity: 0.55, depthWrite: false })
+  new THREE.LineBasicMaterial({ color: 0xdcebf7, transparent: true, opacity: 0.5, depthWrite: false })
 );
 rain.frustumCulled = false;
 rain.visible = false;
+rain.renderOrder = ORDER.rain;
 scene.add(rain);
 
 /* ======================================================================
@@ -411,7 +501,7 @@ function disposeTree(root) {
   });
 }
 
-const COLOR_STOPS = [[0, 0x3f8f4f], [0.35, 0x86a14b], [0.65, 0x8b6b43], [1, 0xb9b2a8]]
+const COLOR_STOPS = [[0, 0x5f9f5c], [0.3, 0x93b566], [0.55, 0xc9b67c], [0.8, 0xb89a76], [1, 0xe4ddd0]]
   .map(([t, hex]) => [t, new THREE.Color(hex)]);
 function terrainColor(t, out) {
   for (let i = 1; i < COLOR_STOPS.length; i++) {
@@ -423,140 +513,299 @@ function terrainColor(t, out) {
   return out.copy(COLOR_STOPS[COLOR_STOPS.length - 1][1]);
 }
 
+const ROCK = new THREE.Color(0x94826f), SEABED = new THREE.Color(0xb9ae8c);
+const SOIL = [0x54402f, 0x8b6444, 0xab7f55, 0x8c7762, 0x6c625b].map(hex => new THREE.Color(hex));
+function contourStep(rangeM) {                            // a round number of metres that gives about ten lines
+  const raw = Math.max(rangeM, 1) / 10, p = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map(k => k * p).find(v => v >= raw * 0.99) || raw;
+}
 function buildTerrain(group) {
   const geometry = new THREE.PlaneGeometry(10, 10, N - 1, N - 1);
   geometry.rotateX(-Math.PI / 2);
   const pos = geometry.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setY(i, metresToWorld(elev[i]));
+  geometry.computeVertexNormals();
 
-  const colors = [], tmp = new THREE.Color();
+  const colors = [], tmp = new THREE.Color(), nor = geometry.attributes.normal;
+  const rocky = clamp((MAX_ELEV_M - MIN_ELEV_M - 20) / 40, 0, 1) * 0.85;               // flat places have no cliffs, only small steps in the data
   for (let i = 0; i < pos.count; i++) {
     terrainColor((elev[i] - MIN_ELEV_M) / (MAX_ELEV_M - MIN_ELEV_M), tmp);
+    if (elev[i] < 0) tmp.lerp(SEABED, 0.8);
+    tmp.lerp(ROCK, THREE.MathUtils.smoothstep(1 - nor.getY(i), 0.2, 0.5) * rocky);      // steep ground shows rock
     colors.push(tmp.r, tmp.g, tmp.b);
   }
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.computeVertexNormals();
-  const terrainMesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }));
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+  const uStep = { value: contourStep(MAX_ELEV_M - MIN_ELEV_M) }, uPerM = { value: WORLD_PER_M }, uMinM = { value: MIN_ELEV_M };
+  material.onBeforeCompile = (sh) => {                    // thin contour lines, only on the height colours (not on photos or maps)
+    Object.assign(sh.uniforms, { uStep, uPerM, uMinM });
+    sh.vertexShader = 'uniform float uPerM, uMinM;\nvarying float vElev;\n' + sh.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n vElev = position.y / uPerM + uMinM;');
+    sh.fragmentShader = 'uniform float uStep;\nvarying float vElev;\n' + sh.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        #ifdef USE_COLOR
+          float cl = vElev / uStep, cw = max(fwidth(cl), 1e-5);
+          float ln = 1.0 - smoothstep(0.4, 1.5, abs(fract(cl - 0.5) - 0.5) / cw);
+          diffuseColor.rgb *= 1.0 - 0.2 * ln * (1.0 - smoothstep(0.15, 0.45, cw));
+        #endif`);
+  };
+  const terrainMesh = new THREE.Mesh(geometry, material);
+  terrainMesh.castShadow = terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // skirt: four walls from the terrain edge down to a flat base, plus a bottom
-  const skirtMaterial = new THREE.MeshStandardMaterial({ color: 0x6b4f3a, flatShading: true, side: THREE.DoubleSide });
+  // skirt: four walls showing soil layers, from the terrain edge down to a flat base, plus a bottom
+  const skirtMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide });
+  const cuts = (top, k) => {                              // heights of the layer boundaries at one edge point
+    const lip = Math.min(0.07, (top - BASE_Y) * 0.15), rest = top - lip - BASE_Y, w = Math.sin(k * 0.21) * 0.02 + Math.sin(k * 0.083 + 2) * 0.03;
+    return [top, top - lip, ...[0.74 + w, 0.45 + w * 0.8, 0.2 - w * 0.5, 0].map(f => BASE_Y + rest * f)];
+  };
   const addWall = (edge) => {
-    const p = [], idx = [];
-    edge.forEach(([r, c], k) => {
-      const x = -5 + c * 10 / (N - 1), z = -5 + r * 10 / (N - 1);
-      p.push(x, metresToWorld(elev[r * N + c]), z,  x, BASE_Y, z);
-      if (k > 0) { const a = (k - 1) * 2; idx.push(a, a + 1, a + 2,  a + 1, a + 3, a + 2); }
-    });
+    const p = [], col = [], idx = [];
+    for (let band = 0; band < SOIL.length; band++) {
+      edge.forEach(([r, c], k) => {
+        const x = -5 + c * 10 / (N - 1), z = -5 + r * 10 / (N - 1), y = cuts(metresToWorld(elev[r * N + c]), (r + c) * 63 / (N - 1)), a = p.length / 3;
+        p.push(x, y[band], z,  x, y[band + 1], z);
+        for (let q = 0; q < 2; q++) col.push(SOIL[band].r, SOIL[band].g, SOIL[band].b);
+        if (k > 0) idx.push(a - 2, a - 1, a,  a - 1, a + 1, a);
+      });
+    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setIndex(idx);
     g.computeVertexNormals();
-    group.add(new THREE.Mesh(g, skirtMaterial));
+    const wall = new THREE.Mesh(g, skirtMaterial);
+    wall.castShadow = wall.receiveShadow = true;
+    group.add(wall);
   };
-  const range = [...Array(N).keys()];
-  addWall(range.map(c => [0, c]));
-  addWall(range.map(c => [N - 1, c]));
-  addWall(range.map(r => [r, 0]));
-  addWall(range.map(r => [r, N - 1]));
-  const bottom = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), skirtMaterial);
-  bottom.rotation.x = -Math.PI / 2;
-  bottom.position.y = BASE_Y;
-  group.add(bottom);
+  for (const edge of mapEdges()) addWall(edge);
   return terrainMesh;
 }
+// the four sides of the map as lists of [row, column], each running so that its wall faces outwards
+function mapEdges() {
+  const range = [...Array(N).keys()], back = [...range].reverse();
+  return [back.map(c => [0, c]), range.map(c => [N - 1, c]), range.map(r => [r, 0]), back.map(r => [r, N - 1])];
+}
 
-const waterVertex = `
+// ---- the look of the water, shared by the rising water, the flowing water and the cut sides ----
+const waterWave = `
   uniform float uTime;
+  float wave(vec2 p) {
+    return sin(p.x * 1.7 + uTime * 0.9) * 0.006 + sin(p.y * 2.3 + uTime * 1.2) * 0.004 + sin((p.x + p.y) * 4.1 + uTime * 1.7) * 0.002;
+  }`;
+const waterLook = `
+  uniform float uTime, uSun, uRain, uDeepM;
+  uniform vec3 uSunDir, uSkyTop, uSkyBottom, uLight;
+  float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float noise2(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
+  }
+  float ripple(vec2 p) {
+    return noise2(p * 3.1 + vec2(uTime * 0.22, uTime * 0.13)) * 0.6 + noise2(p * 7.3 - vec2(uTime * 0.31, -uTime * 0.24)) * 0.3
+         + noise2(p * 17.0 + vec2(-uTime * 0.5, uTime * 0.4)) * 0.1;
+  }
+  float raindrops(vec2 p) {                              // spreading rings where rain hits the water
+    vec2 q = p * 5.0, id = floor(q); float h = hash2(id), t = fract(uTime * (0.7 + h * 0.5) + h * 9.0);
+    vec2 c = vec2(0.3 + 0.4 * hash2(id + 7.0), 0.3 + 0.4 * hash2(id + 13.0));
+    return smoothstep(0.045, 0.0, abs(length(fract(q) - c) - t * 0.28)) * (1.0 - t) * step(h, 0.9);
+  }
+  vec3 bodyColor(float depthM) {
+    float k = 1.0 - exp(-max(depthM, 0.0) / uDeepM * 2.4);
+    return mix(vec3(0.27, 0.66, 0.70), vec3(0.018, 0.115, 0.23), k);
+  }
+  // shore = 0 at the waterline, 1 away from it
+  vec4 shadeWater(vec3 wp, float depthM, float shore) {
+    float e = 0.03, r0 = ripple(wp.xz);
+    vec3 n = normalize(vec3((r0 - ripple(wp.xz + vec2(e, 0.0))) * 0.055 / e, 1.0, (r0 - ripple(wp.xz + vec2(0.0, e))) * 0.055 / e));
+    vec3 v = normalize(cameraPosition - wp);
+    if (v.y < 0.0) n = -n;
+    float k = 1.0 - exp(-max(depthM, 0.0) / uDeepM * 2.4);
+    float fres = 0.03 + 0.75 * pow(1.0 - max(dot(n, v), 0.0), 4.0);
+    vec3 col = bodyColor(depthM) * (0.72 + 0.4 * max(dot(n, uSunDir), 0.0)) * uLight;
+    vec3 refl = reflect(-v, n);
+    col = mix(col, mix(uSkyBottom, uSkyTop, smoothstep(-0.02, 0.62, refl.y)), fres);
+    float glint = pow(max(dot(n, normalize(uSunDir + v)), 0.0), 320.0) * uSun;
+    float foam = smoothstep(0.55, 0.0, shore + (noise2(wp.xz * 13.0 + uTime * 0.25) - 0.5) * 0.45);
+    float band = smoothstep(0.13, 0.0, abs(shore - 0.72 - 0.1 * sin(uTime * 0.8 + r0 * 6.0))) * 0.3 * step(shore, 0.99);
+    foam = clamp(foam * 0.85 + band, 0.0, 1.0);
+    col = mix(col, vec3(0.94, 0.97, 0.96) * uLight, foam) + vec3(1.0, 0.95, 0.85) * glint * 0.8;
+    col += uLight * raindrops(wp.xz) * uRain * 0.14;
+    return vec4(col, clamp(max(mix(0.45, 0.84, k), foam * 0.9) + fres * 0.35 + glint, 0.0, 1.0));
+  }`;
+const waterVertex = `
+  ${waterWave}
   uniform float uN;
   varying vec3 vWorldPos;
   varying vec2 vUv;
-
-  float wave(vec2 p, float t) {
-    return sin(p.x * 1.5 + t) * 0.03
-         + sin(p.y * 2.0 + t * 1.3) * 0.02
-         + sin((p.x + p.y) * 3.0 + t * 2.0) * 0.01;
-  }
-
+  varying float vLevel;
   void main() {
     vUv = uv * ((uN - 1.0) / uN) + 0.5 / uN;      // line the mask up with the middle of each cell
-    vec3 pos = position;
-    pos.z += wave(pos.xy, uTime);
-    vec4 world = modelMatrix * vec4(pos, 1.0);
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    vLevel = world.y;
+    world.y += wave(world.xz);
     vWorldPos = world.xyz;
     gl_Position = projectionMatrix * viewMatrix * world;
-  }
-`;
+  }`;
 const waterFragment = `
-  uniform vec3 uColor;
-  uniform vec3 uSunDir;
-  uniform vec3 uSkyTop;
-  uniform vec3 uSkyBottom;
-  uniform sampler2D uWetMap;
+  ${waterLook}
+  uniform sampler2D uWetMap, uGroundMap;
+  uniform float uN, uPerM;
   varying vec3 vWorldPos;
   varying vec2 vUv;
-
+  varying float vLevel;
   void main() {
-    float wet = texture2D(uWetMap, vUv).r;
-    if (wet < 0.5) discard;                       // no water here
-
-    vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
-    vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    if (dot(n, viewDir) < 0.0) n = -n;
-
-    float diffuse = max(dot(n, uSunDir), 0.0) * 0.5 + 0.5;
-    vec3 halfDir = normalize(uSunDir + viewDir);
-    float spec = pow(max(dot(n, halfDir), 0.0), 60.0);
-    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-
-    vec3 color = uColor * diffuse + vec3(spec);
-    vec3 refl = reflect(-viewDir, n);                                          // mirror the sky in the water
-    vec3 skyCol = mix(uSkyBottom, uSkyTop, smoothstep(-0.05, 0.6, refl.y));
-    color = mix(color, skyCol, clamp(fresnel * 0.9 + 0.1, 0.0, 1.0)) + vec3(pow(max(dot(refl, uSunDir), 0.0), 250.0));
-    float shore = smoothstep(0.5, 0.8, wet);
-    color = mix(vec3(0.85, 0.94, 1.0), color, shore);
-    float alpha = clamp(mix(0.5, 0.9, fresnel) + spec * 0.3, 0.0, 1.0);
-
-    gl_FragColor = vec4(color, alpha);
+    if (texture2D(uWetMap, vUv).r < 0.7) discard;               // no water here
+    float px = 1.0 / uN, cell = 10.0 / (uN - 1.0);
+    float g = texture2D(uGroundMap, vUv).r, depth = vLevel - g;
+    vec2 slope = vec2(texture2D(uGroundMap, vUv + vec2(px, 0.0)).r - texture2D(uGroundMap, vUv - vec2(px, 0.0)).r,
+                      texture2D(uGroundMap, vUv + vec2(0.0, px)).r - texture2D(uGroundMap, vUv - vec2(0.0, px)).r) / (2.0 * cell);
+    float shoreDist = depth / max(length(slope), 0.08);         // about how far away the waterline is
+    gl_FragColor = shadeWater(vWorldPos, depth / uPerM, clamp(shoreDist / 0.16, 0.0, 1.0));
     #include <colorspace_fragment>
-  }
-`;
+  }`;
 
 function buildWater(group) {
   const wetMask = new Uint8Array(N * N);              // 1 = this grid cell has water
   const wetData = new Uint8Array(N * N);              // the same thing, arranged for the GPU
   const wetTex = new THREE.DataTexture(wetData, N, N, THREE.RedFormat, THREE.UnsignedByteType);
-  wetTex.magFilter = THREE.LinearFilter;
-  wetTex.minFilter = THREE.LinearFilter;
-  wetTex.unpackAlignment = 1;
-  wetTex.needsUpdate = true;
+  const ground = new Uint16Array(N * N);              // ground height, so the shader knows how deep the water is
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) ground[j * N + i] = THREE.DataUtils.toHalfFloat(metresToWorld(elev[(N - 1 - j) * N + i]));
+  const groundTex = new THREE.DataTexture(ground, N, N, THREE.RedFormat, THREE.HalfFloatType);
+  for (const t of [wetTex, groundTex]) {
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true;
+  }
+  WATER.uDeepM.value = clamp((MAX_ELEV_M - MIN_ELEV_M) * 0.25, 3, 14);
 
   const water = new THREE.Mesh(
     new THREE.PlaneGeometry(10, 10, 100, 100),
     new THREE.ShaderMaterial({
-      vertexShader: waterVertex,
-      fragmentShader: waterFragment,
-      uniforms: {
-        uTime: { value: 0 },
-        uN: { value: N },
-        uWetMap: { value: wetTex },
-        uColor: { value: new THREE.Color(0x2288ff) },
-        uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
-        uSkyTop: { value: sky.material.uniforms.uTop.value },
-        uSkyBottom: { value: sky.material.uniforms.uBottom.value },
-      },
-      transparent: true,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+      vertexShader: waterVertex, fragmentShader: waterFragment,
+      uniforms: { ...WATER, uN: { value: N }, uPerM: { value: WORLD_PER_M }, uWetMap: { value: wetTex }, uGroundMap: { value: groundTex } },
+      transparent: true, side: THREE.DoubleSide, depthWrite: false,
     })
   );
   water.rotation.x = -Math.PI / 2;
+  water.renderOrder = ORDER.water;
   group.add(water);
   return { water, wetMask, wetData, wetTex };
 }
 
-const WINDOW_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xffe08a });
-const ROOF_COLORS = { house: 0x9c4a3a, shop: 0x4a6fa5, school: 0xd9a441, hospital: 0xe4e7ec };
+// the sides of the water where the block is cut, so you cannot look underneath it
+function buildWaterSides(group) {
+  const edges = mapEdges(), n = 4 * (N - 1) * 6, geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  geo.setAttribute('aDepth', new THREE.BufferAttribute(new Float32Array(n), 1));       // metres below the surface
+  const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    vertexShader: `
+      ${waterWave}
+      attribute float aDepth;
+      varying float vDepth;
+      void main() {
+        vDepth = aDepth;
+        vec3 p = position;
+        if (aDepth <= 0.0) p.y += wave(p.xz);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `
+      ${waterLook}
+      varying float vDepth;
+      void main() {
+        float k = 1.0 - exp(-max(vDepth, 0.0) / uDeepM * 2.4);
+        vec3 col = mix(bodyColor(vDepth) * 0.95, vec3(0.75, 0.92, 0.93), smoothstep(uDeepM * 0.035, 0.0, vDepth) * 0.6) * uLight;
+        gl_FragColor = vec4(col, mix(0.62, 0.9, k));
+        #include <colorspace_fragment>
+      }`,
+    uniforms: { ...WATER }, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+  }));
+  mesh.frustumCulled = false; mesh.renderOrder = ORDER.water;
+  group.add(mesh);
+  return { mesh, edges };
+}
+// surfaceAt(cell) gives the height of the water surface in scene units, or null where it is dry
+function updateWaterSides(surfaceAt) {
+  const { mesh, edges } = world.waterSides, pos = mesh.geometry.attributes.position, dep = mesh.geometry.attributes.aDepth;
+  let v = 0;
+  const put = (x, y, z, d) => { pos.setXYZ(v, x, y, z); dep.setX(v++, d); };
+  const at = (k) => -5 + k * 10 / (N - 1);
+  for (const edge of edges) for (let k = 1; k < N; k++) {
+    let [ra, ca] = edge[k - 1], [rb, cb] = edge[k], sa = surfaceAt(ra * N + ca), sb = surfaceAt(rb * N + cb);
+    if (sa == null && sb == null) continue;
+    if (sa == null) { [ra, ca, rb, cb] = [rb, cb, ra, ca]; [sa, sb] = [sb, sa]; }        // start from the wet end
+    const ga = metresToWorld(elev[ra * N + ca]); let gb = metresToWorld(elev[rb * N + cb]);
+    let xb = at(cb), zb = at(rb); const xa = at(ca), za = at(ra);
+    if (sb == null) {                                       // stop where the ground comes out of the water
+      const f = gb > sa ? clamp((sa - ga) / (gb - ga), 0, 1) : 1;
+      xb = xa + (xb - xa) * f; zb = za + (zb - za) * f; gb = ga + (gb - ga) * f; sb = sa;
+    }
+    const da = Math.max(0, sa - ga) / WORLD_PER_M, db = Math.max(0, sb - gb) / WORLD_PER_M;
+    put(xa, sa, za, 0); put(xa, ga, za, da); put(xb, sb, zb, 0);
+    put(xb, sb, zb, 0); put(xa, ga, za, da); put(xb, gb, zb, db);
+  }
+  mesh.geometry.setDrawRange(0, v);
+  pos.needsUpdate = dep.needsUpdate = true;
+}
+
+const WINDOW_MATERIAL = new THREE.MeshStandardMaterial({ color: 0x57707f, roughness: 0.25, emissive: 0xffcf78, emissiveIntensity: 0 });   // glass by day, lit at night
+const ROOF_COLORS = { house: 0x66757f, shop: 0x3f8088, school: 0x4d678f, hospital: 0xeef1f2 };   // cool colours, so only risk is yellow, orange or red
+
+// ---- how a flooded building stands out: a coloured outline, a tint and a badge, all drawn after the water ----
+const noPick = () => {};
+const RISK_MATS = [null, 1, 2, 3].map(r => r && {
+  outline: new THREE.MeshBasicMaterial({ side: THREE.BackSide, transparent: true }),
+  tint: new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+  badge: new THREE.SpriteMaterial({ transparent: true, depthWrite: false }),
+});
+function drawnSprite(draw) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+function updateRiskMaterials() {                          // follows the normal or the colour-blind-safe palette
+  for (const r of [1, 2, 3]) {
+    const hex = RISK_LEVELS[r].color, m = RISK_MATS[r];
+    m.outline.color.setHex(hex); m.tint.color.setHex(hex); m.tint.emissive.setHex(hex); m.tint.emissiveIntensity = 0.25;
+    if (m.badge.map) m.badge.map.dispose();
+    m.badge.map = drawnSprite((x) => {                    // one, two or three waves, so the level never depends on colour alone
+      x.beginPath(); x.arc(64, 64, 58, 0, 7); x.fillStyle = '#fff'; x.fill();
+      x.beginPath(); x.arc(64, 64, 49, 0, 7); x.fillStyle = css(hex); x.fill();
+      const c = new THREE.Color(hex), light = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+      x.strokeStyle = light > 0.25 ? '#1d2b36' : '#fff'; x.lineWidth = 10; x.lineCap = 'round';
+      for (let k = 0; k < r; k++) {
+        const y = 64 + (k - (r - 1) / 2) * 22; x.beginPath();
+        for (let q = 0; q <= 24; q++) { const px = 36 + q * 56 / 24, py = y + Math.sin(q / 24 * Math.PI * 4) * 5; q ? x.lineTo(px, py) : x.moveTo(px, py); }
+        x.stroke();
+      }
+    });
+    m.badge.needsUpdate = true;
+  }
+}
+updateRiskMaterials();
+const PIN_MATS = [1, 2, 3].map(k => new THREE.SpriteMaterial({ transparent: true, depthWrite: false, map: drawnSprite((x) => {     // numbered pins for the most vulnerable buildings
+  x.fillStyle = '#fff'; x.beginPath(); x.arc(64, 50, 46, Math.PI * 0.85, Math.PI * 2.15); x.lineTo(64, 126); x.closePath(); x.fill();
+  x.fillStyle = '#1d2b36'; x.beginPath(); x.arc(64, 50, 38, Math.PI * 0.85, Math.PI * 2.15); x.lineTo(64, 113); x.closePath(); x.fill();
+  x.fillStyle = '#fff'; x.font = '700 48px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(String(k), 64, 52);
+}) }));
+function outlineMesh(meshes, t) {                          // one mesh: every part of the building, a little bigger, seen from inside
+  const geos = meshes.map((m) => {
+    m.updateMatrix();
+    const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone(), g = new THREE.BufferGeometry();
+    g.setAttribute('position', src.attributes.position.clone()); src.dispose();
+    g.computeBoundingBox();
+    const c = g.boundingBox.getCenter(new THREE.Vector3()), d = g.boundingBox.getSize(new THREE.Vector3());
+    g.translate(-c.x, -c.y, -c.z); g.scale(1 + 2 * t / Math.max(d.x, 1e-3), 1 + 2 * t / Math.max(d.y, 1e-3), 1 + 2 * t / Math.max(d.z, 1e-3)); g.translate(c.x, c.y, c.z);
+    return g.applyMatrix4(m.matrix);
+  });
+  const mesh = new THREE.Mesh(mergeGeometries(geos, false), RISK_MATS[1].outline);
+  geos.forEach(g => g.dispose());
+  return mesh;
+}
+function gableRoof(w, d, h) {                              // pitched roof with its ridge along z
+  const g = new THREE.ExtrudeGeometry(new THREE.Shape([new THREE.Vector2(-w / 2, 0), new THREE.Vector2(w / 2, 0), new THREE.Vector2(0, h)]), { depth: d, bevelEnabled: false });
+  g.translate(0, 0, -d / 2);
+  return g;
+}
 let trueSize = false;
 function prepareShape(spec) {                              // outline relative to its centre; small ones are enlarged unless true size is on
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -609,8 +858,10 @@ function createBuilding(spec, group) {
   }
   g.add(walls);
 
+  const solid = [walls];
   const part = (geo, color, px, py, pz, ry = 0) => {
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color }));
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.85 }));
+    solid.push(m);
     m.position.set(px, py, pz); m.rotation.y = ry; g.add(m);
   };
   let extra = size * 0.1;
@@ -621,23 +872,31 @@ function createBuilding(spec, group) {
       part(new THREE.BoxGeometry(cs, 0.012, cs * 0.3), 0xd62828, 0, height + 0.01, 0);
       part(new THREE.BoxGeometry(cs * 0.3, 0.012, cs), 0xd62828, 0, height + 0.01, 0);
     }
-  } else if (spec.type === 'house') {                           // pitched roof
-    part(new THREE.ConeGeometry(size * 0.78, size * 0.56, 4), 0x9c4a3a, 0, height + size * 0.28, 0, Math.PI / 4);
+  } else if (spec.type === 'house') {                    // pitched roof, chimney and door
+    part(gableRoof(size * 1.2, size * 1.14, size * 0.5), ROOF_COLORS.house, 0, height, 0);
+    part(new THREE.BoxGeometry(size * 0.13, size * 0.4, size * 0.13), 0xd8cdbd, size * 0.24, height + size * 0.36, -size * 0.2);
+    part(new THREE.BoxGeometry(size * 0.17, size * 0.32, 0.016), 0x4d5f68, 0, size * 0.16, size / 2 + 0.004);
     extra = size * 0.56;
-  } else if (spec.type === 'shop') {                     // flat roof with a blue awning
-    part(new THREE.BoxGeometry(size * 1.1, size * 0.1, size * 1.1), 0x4a6fa5, 0, height + size * 0.05, 0);
-  } else if (spec.type === 'school') {                   // flat roof and a small tower
-    part(new THREE.BoxGeometry(size * 1.05, size * 0.1, size * 1.05), 0x8a8f99, 0, height + size * 0.05, 0);
-    part(new THREE.BoxGeometry(size * 0.4, size * 0.56, size * 0.4), 0xd9a441, size * 0.25, height + size * 0.38, size * 0.25);
-    extra = size * 0.66;
-  } else if (spec.type === 'hospital') {                 // flat roof with a red cross
-    part(new THREE.BoxGeometry(size * 1.05, size * 0.1, size * 1.05), 0x8a8f99, 0, height + size * 0.05, 0);
-    part(new THREE.BoxGeometry(size * 0.5, size * 0.08, size * 0.15), 0xd62828, 0, height + size * 0.14, 0);
-    part(new THREE.BoxGeometry(size * 0.15, size * 0.08, size * 0.5), 0xd62828, 0, height + size * 0.14, 0);
-    extra = size * 0.18;
+  } else if (spec.type === 'shop') {                     // flat roof with a rim and a striped awning
+    part(new THREE.BoxGeometry(size * 1.06, size * 0.1, size * 1.06), ROOF_COLORS.shop, 0, height + size * 0.05, 0);
+    part(new THREE.BoxGeometry(size * 0.9, size * 0.03, size * 0.9), 0xd5dcde, 0, height + size * 0.1, 0);
+    for (let k = 0; k < 7; k++) part(new THREE.BoxGeometry(size * 0.94 / 7, size * 0.05, size * 0.24), k % 2 ? 0xffffff : ROOF_COLORS.shop, (k - 3) * size * 0.94 / 7, size * 0.42, size * 0.6);
+    extra = size * 0.12;
+  } else if (spec.type === 'school') {                   // pitched roof and a clock tower
+    part(gableRoof(size * 1.12, size * 1.08, size * 0.3), ROOF_COLORS.school, 0, height, 0);
+    part(new THREE.BoxGeometry(size * 0.28, size * 0.5, size * 0.28), T.color, 0, height + size * 0.25, size * 0.28);
+    part(new THREE.ConeGeometry(size * 0.25, size * 0.24, 4), ROOF_COLORS.school, 0, height + size * 0.62, size * 0.28, Math.PI / 4);
+    part(new THREE.CylinderGeometry(size * 0.08, size * 0.08, size * 0.02, 16).rotateX(Math.PI / 2), 0xffffff, 0, height + size * 0.38, size * 0.425);
+    extra = size * 0.74;
+  } else if (spec.type === 'hospital') {                 // stepped roof with a red cross
+    part(new THREE.BoxGeometry(size * 1.05, size * 0.07, size * 1.05), 0xb9c4ca, 0, height + size * 0.035, 0);
+    part(new THREE.BoxGeometry(size * 0.72, size * 0.2, size * 0.72), 0xffffff, 0, height + size * 0.17, 0);
+    part(new THREE.BoxGeometry(size * 0.46, size * 0.05, size * 0.15), 0xd62828, 0, height + size * 0.29, 0);
+    part(new THREE.BoxGeometry(size * 0.15, size * 0.05, size * 0.46), 0xd62828, 0, height + size * 0.29, 0);
+    extra = size * 0.32;
   }
 
-  // windows: small yellow rectangles on all four walls, only visible at night
+  // windows: small panes on all four walls, dark glass by day and lit at night
   let lit;
   if (shape) lit = polyWindows(shape, height);
   else {
@@ -660,28 +919,38 @@ function createBuilding(spec, group) {
   }
   lit.count = wn;
   }
-  lit.visible = night;
   g.add(lit);
+
+  for (const m of solid) { m.castShadow = true; m.receiveShadow = true; }
+  const outline = outlineMesh(solid, clamp(size * 0.045, 0.008, 0.026));
+  const tint = new THREE.Mesh(walls.geometry, RISK_MATS[1].tint);
+  tint.position.copy(walls.position);
+  const badge = new THREE.Sprite(RISK_MATS[1].badge), badgeSize = clamp(size * 0.6, 0.14, 0.36);
+  badge.scale.setScalar(badgeSize); badge.position.y = height + extra + badgeSize * 0.7;
+  outline.renderOrder = tint.renderOrder = ORDER.risk; badge.renderOrder = ORDER.badge;
+  outline.layers.set(LAYER_BADGE); tint.layers.set(LAYER_RISK); badge.layers.set(LAYER_BADGE);
+  for (const m of [outline, tint, badge]) { m.visible = false; m.raycast = noPick; g.add(m); }
+  if (!shape) g.rotation.y = (Math.abs(Math.sin(spec.x * 12.9 + spec.z * 78.2)) - 0.5) * 0.7;      // houses do not all face the same way
 
   const ground = getHeight(spec.x, spec.z);
   g.position.set(spec.x, ground, spec.z);
   group.add(g);
-  g.userData = { name: spec.name, type: spec.type, label: T.label, critical: T.critical, height,
+  g.userData = { name: spec.name, type: spec.type, label: T.label, critical: T.critical, height, heightM: spec.heightM ?? T.defaultHeightM,
                  topY: ground + height + extra, baseColor: T.color, wallMat, x: spec.x, z: spec.z,
-                 ground, floodsAtM: Infinity, windows: lit,
+                 ground, floodsAtM: Infinity, outline, tint, badge, badgeSize,
                  people: (spec.people ?? T.residents) * (spec.weight ?? 1), weight: spec.weight ?? 1 };
   return g;
 }
 
-const ROAD_OBJ = new THREE.Color(ROAD_COLOR), ROAD_FLOOD_OBJ = new THREE.Color(ROAD_FLOOD_COLOR);
+const ROAD_FLOOD_OBJ = new THREE.Color(ROAD_FLOOD_COLOR);
 let night = false, nightTarget = 0, nightT = 0;
 function buildRoads(group, polylines, roadWidth) {
   let total = 0;
   for (const pl of polylines) for (let i = 1; i < pl.length; i++) total += Math.hypot(pl[i][0] - pl[i - 1][0], pl[i][1] - pl[i - 1][1]);
   const spacing = Math.max(0.3, total / 1500);           // at most about 1500 tiles
   const tiles = [];
-  for (const pl of polylines) {
-    let carry = 0;
+  polylines.forEach((pl, pi) => {
+    let carry = 0, along = 0;
     for (let i = 1; i < pl.length; i++) {
       const [x0, z0] = pl[i - 1], [x1, z1] = pl[i];
       const segLen = Math.hypot(x1 - x0, z1 - z0);
@@ -690,12 +959,13 @@ function buildRoads(group, polylines, roadWidth) {
       let d = carry;
       while (d < segLen) {
         const x = x0 + (x1 - x0) * d / segLen, z = z0 + (z1 - z0) * d / segLen;
-        if (Math.abs(x) <= 5 && Math.abs(z) <= 5) tiles.push({ x, z, angle, ground: getHeight(x, z), floodsAtM: Infinity });
+        if (Math.abs(x) <= 5 && Math.abs(z) <= 5) tiles.push({ x, z, angle, ground: getHeight(x, z), floodsAtM: Infinity, pl: pi, s: along + d });
         d += spacing;
       }
       carry = d - segLen;
+      along += segLen;
     }
-  }
+  });
   // connect neighbouring road tiles so we can search for evacuation routes
   const cell = spacing * 1.6, bucket = new Map();
   tiles.forEach((t, i) => {
@@ -713,45 +983,113 @@ function buildRoads(group, polylines, roadWidth) {
       }
     }
   });
-  let mesh = null;
-  if (tiles.length) {
-    mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), new THREE.MeshStandardMaterial({ color: 0xffffff }), tiles.length);
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0);
-    tiles.forEach((t, i) => {
-      q.setFromAxisAngle(up, -t.angle);
-      s.set(spacing * 1.35, 1, roadWidth);
-      p.set(t.x, t.ground + 0.03, t.z);
-      m.compose(p, q, s);
-      mesh.setMatrixAt(i, m);
-      mesh.setColorAt(i, ROAD_OBJ);
+  return { tiles, ribbon: tiles.length ? roadRibbon(group, polylines, tiles, roadWidth) : null };
+}
+
+// one smooth strip per road, laid over the ground; every row of points remembers which road tile it belongs to
+const ASPHALT = new THREE.Color(0x5b6166);
+function roadRibbon(group, polylines, tiles, width) {
+  const byLine = polylines.map(() => []);
+  tiles.forEach((t, i) => byLine[t.pl].push(i));
+  const total = polylines.reduce((a, pl) => a + pl.reduce((b, p, i) => i ? b + Math.hypot(p[0] - pl[i - 1][0], p[1] - pl[i - 1][1]) : 0, 0), 0);
+  const step = Math.max(0.07, total / 9000), K = Math.max(1, Math.round(width / 0.08));
+  const pos = [], uv = [], idx = [], rowTile = [];
+  polylines.forEach((line, pi) => {
+    const own = byLine[pi];
+    if (!own.length) return;
+    let pl = line, s0 = 0;
+    if (currentCfg.kind === 'sample') {                     // the sample road runs on to the edge of the block
+      const [a, b] = [line[0], line[line.length - 1]], out = ([x, z]) => { const k = 4.99 / Math.max(Math.abs(x), Math.abs(z)); return [x * k, z * k]; };
+      pl = [out(a), ...line, out(b)]; s0 = -Math.hypot(pl[0][0] - a[0], pl[0][1] - a[1]);
+    }
+    const pts = [];                                         // evenly spaced points plus every bend
+    let s = s0;
+    for (let i = 1; i < pl.length; i++) {
+      const [x0, z0] = pl[i - 1], [x1, z1] = pl[i], L = Math.hypot(x1 - x0, z1 - z0);
+      if (L < 1e-6) continue;
+      const m = Math.max(1, Math.ceil(L / step));
+      for (let k = pts.length ? 1 : 0; k <= m; k++) pts.push([x0 + (x1 - x0) * k / m, z0 + (z1 - z0) * k / m, s + L * k / m]);
+      s += L;
+    }
+    let near = 0, joined = false;
+    pts.forEach(([x, z, d], i) => {
+      if (Math.abs(x) > 4.995 || Math.abs(z) > 4.995) { joined = false; return; }
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const nx = -(b[1] - a[1]) / l, nz = (b[0] - a[0]) / l, base = pos.length / 3;
+      while (near < own.length - 1 && Math.abs(tiles[own[near + 1]].s - d) <= Math.abs(tiles[own[near]].s - d)) near++;
+      rowTile.push(own[near]);
+      for (let k = 0; k <= K; k++) {
+        const o = (k / K - 0.5) * width, px = clamp(x + nx * o, -5, 5), pz = clamp(z + nz * o, -5, 5);
+        pos.push(px, getHeight(px, pz) + 0.018, pz); uv.push(k / K, d / (width * 2.4));
+        if (joined && k > 0) { const q = base + k, p = q - (K + 1); idx.push(p - 1, p, q,  p - 1, q, q - 1); }
+      }
+      joined = true;
     });
-    group.add(mesh);
-  }
-  return { tiles, mesh };
+  });
+  const n = pos.length / 3, geo = new THREE.BufferGeometry(), glow = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  const c = document.createElement('canvas'); c.width = 64; c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = css(ASPHALT.getHex()); x.fillRect(0, 0, 64, 128);
+  x.fillStyle = '#d9d6cc'; x.fillRect(4, 0, 3, 128); x.fillRect(57, 0, 3, 128);
+  if (width > 0.2) x.fillRect(30, 20, 4, 66);
+  const map = new THREE.CanvasTexture(c); map.wrapT = THREE.RepeatWrapping; map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map, vertexColors: true, roughness: 0.9, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  mesh.receiveShadow = true;
+  // the flooded stretches again, drawn after the water so they keep their colour
+  glow.setAttribute('position', geo.attributes.position); glow.setIndex(geo.index);
+  glow.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 4), 4));
+  const over = new THREE.Mesh(glow, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+  over.renderOrder = ORDER.risk; over.layers.set(LAYER_RISK);
+  group.add(mesh, over);
+  let last = '';
+  return { map, paint(flooded) {
+    const key = ROAD_FLOOD_OBJ.getHex() + flooded.map(f => f ? 1 : 0).join('');
+    if (key === last) return;
+    last = key;
+    const col = geo.attributes.color, oc = glow.attributes.color, f = ROAD_FLOOD_OBJ;
+    rowTile.forEach((t, r) => {
+      for (let k = 0; k <= K; k++) {
+        const i = r * (K + 1) + k;
+        if (flooded[t]) { col.setXYZ(i, f.r / ASPHALT.r, f.g / ASPHALT.g, f.b / ASPHALT.b); oc.setXYZW(i, f.r, f.g, f.b, 0.6); }
+        else { col.setXYZ(i, 1, 1, 1); oc.setXYZW(i, f.r, f.g, f.b, 0); }
+      }
+    });
+    col.needsUpdate = oc.needsUpdate = true;
+  } };
 }
 
 function buildTrees(group) {                              // decoration for the sample map only
   const rand = seededRandom(12345);
-  const trunkGeo = new THREE.CylinderGeometry(0.03, 0.04, 0.2, 6); trunkGeo.translate(0, 0.1, 0);
-  const leafGeo = new THREE.ConeGeometry(0.16, 0.45, 7); leafGeo.translate(0, 0.425, 0);
-  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x6b4a2b }), 90);
-  const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ color: 0x2f7d45 }), 90);
-  const m4 = new THREE.Matrix4();
+  const cone = (r, h, y) => new THREE.ConeGeometry(r, h, 9).translate(0, y, 0).toNonIndexed();
+  const ball = (r, x, y, z) => new THREE.IcosahedronGeometry(r, 1).translate(x, y, z);
+  const kinds = [
+    { crown: mergeGeometries([cone(0.17, 0.26, 0.27), cone(0.135, 0.24, 0.41), cone(0.09, 0.2, 0.55)]), colors: [0x3f7a58, 0x4b8a5f, 0x376b52] },
+    { crown: mergeGeometries([ball(0.15, 0, 0.36, 0), ball(0.11, 0.09, 0.29, 0.04), ball(0.1, -0.08, 0.3, -0.05)]), colors: [0x79a654, 0x8fb35c, 0x669a55] },
+  ];
+  const MAX_TREES = 150, trunkGeo = new THREE.CylinderGeometry(0.022, 0.034, 0.24, 6).translate(0, 0.1, 0);
+  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x7a5a40, roughness: 1 }), MAX_TREES);
+  const crowns = kinds.map(k => new THREE.InstancedMesh(k.crown, new THREE.MeshStandardMaterial({ flatShading: true, roughness: 0.95 }), MAX_TREES));
+  const m4 = new THREE.Matrix4(), rot = new THREE.Matrix4(), col = new THREE.Color(), used = [0, 0];
   let placed = 0;
-  for (let tries = 0; tries < 2000 && placed < 90; tries++) {
+  for (let tries = 0; tries < 3000 && placed < MAX_TREES; tries++) {
     const x = (rand() - 0.5) * 9.4, z = (rand() - 0.5) * 9.4;
     const g = getHeight(x, z);
     if (worldToMetres(g) > 70) continue;
     if (Math.abs(x - z) / Math.SQRT2 < 0.45) continue;
     if (buildings.some(b => Math.hypot(b.userData.x - x, b.userData.z - z) < 0.75)) continue;
-    const s = 0.8 + rand() * 0.5;
-    m4.makeScale(s, s, s).setPosition(x, g, z);
-    trunks.setMatrixAt(placed, m4); leaves.setMatrixAt(placed, m4);
-    placed++;
+    const s = 0.75 + rand() * 0.55, k = rand() < 0.3 + worldToMetres(g) / 110 ? 0 : 1;       // more conifers higher up
+    m4.makeScale(s, s * (0.9 + rand() * 0.25), s).setPosition(x, g, z).multiply(rot.makeRotationY(rand() * 6.28));
+    trunks.setMatrixAt(placed++, m4);
+    crowns[k].setMatrixAt(used[k], m4);
+    crowns[k].setColorAt(used[k]++, col.setHex(kinds[k].colors[Math.floor(rand() * 3)]));
   }
-  trunks.count = leaves.count = placed;
-  group.add(trunks, leaves);
+  trunks.count = placed; crowns.forEach((c, k) => { c.count = used[k]; });
+  for (const m of [trunks, ...crowns]) { m.castShadow = true; m.receiveShadow = true; }
+  group.add(trunks, ...crowns);
 }
 
 
@@ -769,12 +1107,13 @@ function buildFootprints(group, items) {
     for (let i = 0; i < n; i++) { col[3 * i] = tone; col[3 * i + 1] = tone * 0.96; col[3 * i + 2] = tone * 0.9; }
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geos.push(geo);
-    meta.push({ start: vtx, count: n, x: it.x, z: it.z, ground, h, risk: 0, tone });
+    meta.push({ start: vtx, count: n, x: it.x, z: it.z, ground, heightM: it.heightM, risk: 0, tone });
     vtx += n;
   }
   if (!geos.length) return null;
   const mesh = new THREE.Mesh(mergeGeometries(geos, false), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }));
   geos.forEach(g => g.dispose());
+  mesh.castShadow = mesh.receiveShadow = true;
   group.add(mesh);
   return { mesh, meta, dirty: false };
 }
@@ -786,10 +1125,10 @@ function updateFootprints(force) {
   let changed = false;
   for (const m of fp.meta) {
     const cell = cellOf(m.x, m.z);
-    let depthW = 0;
-    if (simMode) { const dm = world.sim.d[cell]; depthW = dm >= SIM_WET ? dm * WORLD_PER_M : 0; }
-    else if (world.wetMask[cell] === 1 && waterLevel > m.ground) depthW = waterLevel - m.ground;
-    const share = depthW / m.h, risk = depthW <= 0 ? 0 : share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
+    let depthM = 0;
+    if (simMode) { const dm = world.sim.d[cell]; depthM = dm >= SIM_WET ? dm : 0; }
+    else if (world.wetMask[cell] === 1 && waterLevel > m.ground) depthM = (waterLevel - m.ground) / WORLD_PER_M;
+    const risk = riskFromDepth(depthM, m.heightM);
     if (risk === m.risk && !fp.dirty && !force) continue;
     m.risk = risk; changed = true;
     if (risk) tmpRiskColor.setHex(RISK_LEVELS[risk].color); else tmpRiskColor.setRGB(m.tone, m.tone * 0.96, m.tone * 0.9);
@@ -815,7 +1154,7 @@ function buildWorld(cfg) {
   const group = new THREE.Group();
   scene.add(group);
   const terrainMesh = buildTerrain(group);
-  const w = buildWater(group);
+  const w = buildWater(group), waterSides = buildWaterSides(group);
 
   buildings = cfg.buildingSpecs.map(spec => createBuilding(spec, group));
   CRITICAL_TOTAL = buildings.filter(b => b.userData.critical).length;
@@ -823,17 +1162,16 @@ function buildWorld(cfg) {
   roadTiles = roads.tiles;
   if (cfg.trees) buildTrees(group);
 
-  const markers = [0, 1, 2].map(() => {                   // orange cones above the most vulnerable buildings
-    const m = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 8), new THREE.MeshStandardMaterial({ color: 0xffa500 }));
-    m.rotation.x = Math.PI;
-    m.visible = false;
+  const markers = PIN_MATS.map((mat) => {                 // numbered pins above the most vulnerable buildings
+    const m = new THREE.Sprite(mat);
+    m.center.set(0.5, 0); m.visible = false; m.renderOrder = ORDER.badge; m.layers.set(LAYER_BADGE);
     group.add(m);
     return m;
   });
 
   if (cfg.context && cfg.context.length) world_footprints = buildFootprints(group, cfg.context); else world_footprints = null;
   const routeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0x19d36b }), roadTiles.length + 80);
-  routeMesh.count = 0; routeMesh.frustumCulled = false; routeMesh.renderOrder = 5;
+  routeMesh.count = 0; routeMesh.frustumCulled = false; routeMesh.renderOrder = ORDER.route;
   group.add(routeMesh);
   TOTAL_PEOPLE = buildings.reduce((a, b) => a + b.userData.people, 0);
 
@@ -844,9 +1182,9 @@ function buildWorld(cfg) {
   simSrc = autoSource(sim);
 
   world = { group, footprints: world_footprints, terrain: terrainMesh, sim, simWater, srcMarker, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
-            roadMesh: roads.mesh, markers, name: cfg.name, routeMesh };
+            roads: roads.ribbon, waterSides, markers, name: cfg.name, routeMesh };
   scenarios = cfg.scenarios;
-  world.group.traverse(o => { if (o.isInstancedMesh && o.material === WINDOW_MATERIAL) o.visible = night; });
+  renderer.shadowMap.needsUpdate = true;
 
   const slider = $('level');
   slider.max = metresToWorld(MAX_ELEV_M);
@@ -902,8 +1240,7 @@ const isFlooded = (x, z, ground, level, wet) => wet[cellOf(x, z)] === 1 && level
 function riskOf(b, level, wet) {
   const u = b.userData;
   if (!isFlooded(u.x, u.z, u.ground, level, wet)) return 0;
-  const share = (level - u.ground) / u.height;
-  return share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
+  return riskFromDepth((level - u.ground) / WORLD_PER_M, u.heightM);
 }
 
 function evaluate(level, wet) {
@@ -933,9 +1270,13 @@ function uploadWetTexture() {
   const { wetMask, wetData, wetTex } = world;
   for (let j = 0; j < N; j++) {
     const srcRow = (N - 1 - j) * N;                 // texture row 0 is the south edge, data row 0 the north
-    for (let i = 0; i < N; i++) wetData[j * N + i] = wetMask[srcRow + i] ? 255 : 0;
+    for (let i = 0; i < N; i++) {                   // reach one cell up the bank, so the ground itself cuts the waterline
+      const k = srcRow + i;
+      wetData[j * N + i] = wetMask[k] || (i > 0 && wetMask[k - 1]) || (i < N - 1 && wetMask[k + 1]) || wetMask[k - N] || wetMask[k + N] ? 255 : 0;
+    }
   }
   wetTex.needsUpdate = true;
+  updateWaterSides((k) => wetMask[k] && waterLevel > metresToWorld(elev[k]) ? waterLevel : null);
 }
 
 
@@ -1071,46 +1412,27 @@ function autoSource(sim) {
 }
 
 const simVertex = `
-  uniform float uTime;
+  ${waterWave}
   attribute float aDepth;
   varying float vDepth;
   varying vec3 vWorldPos;
   void main() {
     vDepth = aDepth;
-    vec3 pos = position;
-    float amp = min(aDepth, 1.0) * 0.012;
-    pos.y += (sin(pos.x * 2.0 + uTime * 1.5) + sin(pos.z * 2.6 + uTime * 1.9)) * amp;
-    vec4 world = modelMatrix * vec4(pos, 1.0);
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    world.y += wave(world.xz) * clamp(aDepth, 0.0, 1.0);
     vWorldPos = world.xyz;
     gl_Position = projectionMatrix * viewMatrix * world;
-  }
-`;
+  }`;
 const simFragment = `
-  uniform vec3 uSunDir;
-  uniform vec3 uSkyTop;
-  uniform vec3 uSkyBottom;
+  ${waterLook}
   varying float vDepth;
   varying vec3 vWorldPos;
   void main() {
     if (vDepth < 0.04) discard;
-    vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
-    vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    if (dot(n, viewDir) < 0.0) n = -n;
-    float diffuse = max(dot(n, uSunDir), 0.0) * 0.5 + 0.5;
-    vec3 halfDir = normalize(uSunDir + viewDir);
-    float spec = pow(max(dot(n, halfDir), 0.0), 60.0);
-    float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-    vec3 shallow = vec3(0.45, 0.82, 0.95), deep = vec3(0.04, 0.22, 0.62);
-    vec3 color = mix(shallow, deep, smoothstep(0.0, 5.0, vDepth)) * diffuse + vec3(spec);
-    vec3 refl = reflect(-viewDir, n);
-    vec3 skyCol = mix(uSkyBottom, uSkyTop, smoothstep(-0.05, 0.6, refl.y));
-    color = mix(color, skyCol, clamp(fresnel * 0.9 + 0.1, 0.0, 1.0)) + vec3(pow(max(dot(refl, uSunDir), 0.0), 250.0));
-    color = mix(vec3(0.9, 0.96, 1.0), color, smoothstep(0.04, 0.3, vDepth));   // pale foam at the edge
-    float alpha = clamp(mix(0.55, 0.92, smoothstep(0.0, 1.5, vDepth)) + fresnel * 0.1 + spec * 0.3, 0.0, 1.0);
-    gl_FragColor = vec4(color, alpha);
+    gl_FragColor = shadeWater(vWorldPos, vDepth * 1.6, 0.4 + 0.6 * smoothstep(0.04, 0.9, vDepth));
+    gl_FragColor.a *= smoothstep(0.04, 0.35, vDepth);            // a thin film of water is nearly clear
     #include <colorspace_fragment>
-  }
-`;
+  }`;
 function buildSimWater(group) {
   const geo = new THREE.PlaneGeometry(10, 10, N - 1, N - 1);
   geo.rotateX(-Math.PI / 2);
@@ -1118,11 +1440,10 @@ function buildSimWater(group) {
   geo.setAttribute('aDepth', new THREE.BufferAttribute(depth, 1));
   const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
     vertexShader: simVertex, fragmentShader: simFragment,
-    uniforms: { uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
-                uSkyTop: { value: sky.material.uniforms.uTop.value }, uSkyBottom: { value: sky.material.uniforms.uBottom.value } },
+    uniforms: { ...WATER },
     transparent: true, side: THREE.DoubleSide, depthWrite: false,
   }));
-  mesh.frustumCulled = false; mesh.visible = false;
+  mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = ORDER.water;
   group.add(mesh);
   return { mesh, geo, depth };
 }
@@ -1132,8 +1453,7 @@ const cellXZ = (i) => [-5 + (i % N) * 10 / (N - 1), -5 + ((i / N) | 0) * 10 / (N
 const simDepthAt = (x, z) => world.sim.d[cellOf(x, z)];
 function simRiskFromDepth(dm, u) {
   if (dm < SIM_WET) return 0;
-  const share = dm * WORLD_PER_M / u.height;
-  return share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
+  return riskFromDepth(dm, u.heightM);
 }
 function evaluateSim(depths, track = true) {
   const d = depths || world.sim.d;
@@ -1151,7 +1471,20 @@ function riverQ(tSec) {                                     // river flow follow
 }
 function syncSimVisual() {
   const { geo, depth } = world.simWater, pos = geo.attributes.position.array, sim = world.sim;
-  for (let i = 0; i < N * N; i++) { pos[3 * i + 1] = (sim.b[i] + sim.d[i] - MIN_ELEV_M) * WORLD_PER_M + 0.004; depth[i] = sim.d[i]; }
+  const WET = 0.04, POND = 0.5;                             // thin sheets on a slope simply fade out; deeper water meets the bank level
+  for (let i = 0; i < N * N; i++) {
+    let top = sim.b[i] + sim.d[i], d = sim.d[i];
+    if (d < WET) {                                          // dry: carry a neighbour's water level into the bank for a clean waterline
+      const c = i % N; let near = -Infinity;
+      if (c > 0 && sim.d[i - 1] >= POND) near = Math.max(near, sim.b[i - 1] + sim.d[i - 1]);
+      if (c < N - 1 && sim.d[i + 1] >= POND) near = Math.max(near, sim.b[i + 1] + sim.d[i + 1]);
+      if (i >= N && sim.d[i - N] >= POND) near = Math.max(near, sim.b[i - N] + sim.d[i - N]);
+      if (i < N * (N - 1) && sim.d[i + N] >= POND) near = Math.max(near, sim.b[i + N] + sim.d[i + N]);
+      if (near > -Infinity && near < sim.b[i]) { top = Math.max(near, sim.b[i] - 3); d = top - sim.b[i]; }
+    }
+    pos[3 * i + 1] = (top - MIN_ELEV_M) * WORLD_PER_M + 0.004; depth[i] = d;
+  }
+  updateWaterSides((k) => sim.d[k] >= WET ? (sim.b[k] + sim.d[k] - MIN_ELEV_M) * WORLD_PER_M + 0.004 : null);
   geo.attributes.position.needsUpdate = true; geo.attributes.aDepth.needsUpdate = true;
 }
 function placeSourceMarker() {
@@ -1180,6 +1513,7 @@ function applySimMode() {
   $('level').disabled = simMode;
   $('simStats').innerHTML = '';
   tlMode = false;
+  if (simMode) $('secTimeline').open = $('secModel').open = true;      // that is where you press Play
   if (simMode) { rainTarget = 0; stormTarget = 0; resetSim(); }
   else { simPeak = new Float32Array(buildings.length); setWaterLevel(waterLevel); }
 }
@@ -1200,7 +1534,6 @@ function stepSimMode(dt) {
   if (tlPlaying && sim.t >= END - 1) { tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Replay'; }
   tlT = sim.t / 3600;
   if (moved) { syncSimVisual(); if (tlPlaying) $('tlSlider').value = String(tlT); }
-  world.simWater.mesh.material.uniforms.uTime.value = clock.elapsedTime;
   const i = clamp(rainAtT(Math.min(tlT, TL_HOURS - 1e-6)) * simRainMul / 10, 0, 1);
   rainTarget = i * 3600; stormTarget = i > 0.02 ? 0.25 + 0.75 * i : 0;
   if (moved && (++simFrame % 4 === 0 || !tlPlaying)) {
@@ -1216,12 +1549,15 @@ function stepSimMode(dt) {
 function paintEv(ev) {                                    // colour the buildings and roads for one flood state
   buildings.forEach((b, i) => {
     const r = ev.bRisk[i];
-    b.userData.wallMat.color.setHex(r ? RISK_LEVELS[r].color : b.userData.baseColor);
+    const u = b.userData;
+    u.wallMat.color.setHex(r ? RISK_LEVELS[r].color : u.baseColor);
+    for (const k of ['outline', 'tint', 'badge']) { u[k].visible = r > 0; if (r) u[k].material = RISK_MATS[r][k]; }
   });
-  if (world.roadMesh) {
-    roadTiles.forEach((t, i) => world.roadMesh.setColorAt(i, ev.rFlooded[i] ? ROAD_FLOOD_OBJ : ROAD_OBJ));
-    world.roadMesh.instanceColor.needsUpdate = true;
+  for (const m of world.markers) {                        // a pin sits above the risk badge when there is one
+    const b = m.userData.building;
+    if (b) m.position.y = b.userData.topY + (b.userData.badge.visible ? b.userData.badgeSize * 1.25 : 0.05);
   }
+  if (world.roads) world.roads.paint(ev.rFlooded);
 }
 function updateFlooding() {
   const ev = simMode ? evaluateSim() : evaluate(waterLevel, world.wetMask);
@@ -1230,12 +1566,15 @@ function updateFlooding() {
   updateFootprints();
 
   const s = summarise(ev);
+  const share = (k) => (buildings.length ? s.counts[k] / buildings.length * 100 : 0) + '%';
   $('stats').innerHTML =
-    '<div>Buildings flooded: <b>' + s.flooded + ' / ' + buildings.length + '</b></div>' +
-    '<div>' + [1, 2, 3].map(k => chip(RISK_LEVELS[k].color) + RISK_LEVELS[k].name + ' <b>' + s.counts[k] + '</b>').join(' &nbsp; ') + '</div>' +
-    '<div>Critical facilities flooded: <b>' + s.critical + ' / ' + CRITICAL_TOTAL + '</b></div>' +
-    '<div>Road tiles flooded: <b>' + s.road + ' / ' + roadTiles.length + '</b></div>' +
-    '<div>People at risk: about <b>' + fmtPeople(s.people) + '</b> of ' + fmtPeople(TOTAL_PEOPLE) + '</div>';
+    '<div class="riskHead"><b>' + s.flooded + '</b> of ' + buildings.length + ' buildings flooded</div>' +
+    '<div class="riskBar">' + [3, 2, 1].map(k => '<i style="width:' + share(k) + ';background:' + css(RISK_LEVELS[k].color) + '"></i>').join('') + '</div>' +
+    '<div class="riskKey">' + [3, 2, 1].map(k => '<span>' + chip(RISK_LEVELS[k].color) + RISK_LEVELS[k].name + ' <b>' + s.counts[k] + '</b></span>').join('') + '</div>' +
+    '<div class="facts"><div><b>' + s.critical + ' / ' + CRITICAL_TOTAL + '</b><span>schools and hospitals flooded</span></div>' +
+    '<div><b>' + s.road + ' / ' + roadTiles.length + '</b><span>road tiles flooded</span></div>' +
+    '<div><b>~' + fmtPeople(s.people) + '</b><span>of ' + fmtPeople(TOTAL_PEOPLE) + ' people at risk</span></div></div>';
+  markScenario();
   lastRFlooded = ev.rFlooded;
   updateRoute();
 }
@@ -1306,7 +1645,8 @@ function refreshAnalysis() {
   world.markers.forEach((m, i) => {
     const r = ranked[i];
     m.visible = !!r && r.b.userData.floodsAtM !== Infinity;
-    if (m.visible) m.position.set(r.b.userData.x, r.b.userData.topY + 0.3, r.b.userData.z);
+    m.userData.building = m.visible ? r.b : null;
+    if (m.visible) { const u = r.b.userData; m.position.set(u.x, u.topY, u.z); m.scale.setScalar(clamp(u.badgeSize * 1.25, 0.24, 0.42)); }
   });
 
   updateFlooding();
@@ -1678,7 +2018,7 @@ function buildReport() {
     '<th>Severe</th><th>Critical facilities</th><th>Road tiles</th></tr>' + scenRows + '</table>' +
     '<h2>Buildings, most vulnerable first</h2><table><tr><th>Building</th><th>Ground</th><th>Floods at</th>' +
     scenarios.map(sc => '<th>' + esc(sc.name) + '</th>').join('') + '</tr>' + bRows + '</table>' +
-    '<h2>How risk is rated</h2><p>A building is flooded when water reaches the ground at its centre. Risk is the share of its height under water: ' +
+    '<h2>How risk is rated</h2><p>A building is flooded when water reaches the ground at its centre. Risk is the share of its real height, in metres, under water: ' +
     'minor under 30 %, serious 30 to 70 %, severe 70 % or more.</p>' +
     '<div class="note"><b>Limitations.</b> This is a learning project. Scenario water levels are assumptions, not forecasts. ' +
     'Water does not flow over time, and drainage, soil, embankments and buildings are not modelled. Elevation data is coarse, ' +
@@ -1689,31 +2029,38 @@ function buildReport() {
 /* ======================================================================
    11. BUTTONS AND CONTROLS
    ====================================================================== */
+function markScenario() {                                // highlight the scenario the water is heading for
+  [...$('scenarios').children].forEach((btn, i) => {
+    if (!scenarios[i]) return;
+    btn.setAttribute('aria-pressed', String(simMode ? tlIndex === i : !tlMode && Math.abs(targetLevel - metresToWorld(scenarios[i].levelM)) < 1e-6));
+  });
+}
 function renderScenarioButtons() {
   const box = $('scenarios');
   box.innerHTML = '';
   for (const [si, sc] of scenarios.entries()) {
     const btn = document.createElement('button');
     btn.textContent = sc.name;
-    btn.onclick = () => { if (simMode) { setTimeline(si); return; } manualMode(); targetLevel = metresToWorld(sc.levelM); rainTarget = sc.drops; stormTarget = sc.storm; };
+    btn.onclick = () => { if (simMode) { setTimeline(si); return; } manualMode(); targetLevel = metresToWorld(sc.levelM); rainTarget = sc.drops; stormTarget = sc.storm; markScenario(); };
     box.appendChild(btn);
   }
   const reset = document.createElement('button');
-  reset.textContent = 'Reset';
-  reset.onclick = () => { if (simMode) { resetSim(); return; } manualMode(); targetLevel = 0; rainTarget = 0; stormTarget = 0; };
+  reset.textContent = 'Reset water'; reset.className = 'reset';
+  reset.onclick = () => { if (simMode) { resetSim(); return; } manualMode(); targetLevel = 0; rainTarget = 0; stormTarget = 0; markScenario(); };
   box.appendChild(reset);
   fillStormMenu();
   fillCompareMenus();
 }
 
 function renderLegend() {
-  $('legend').innerHTML = 'Risk = share of the building height under water: ' +
+  $('legend').innerHTML = 'Risk = share of the real building height under water (sample buildings are drawn larger than life): ' +
     chip(RISK_LEVELS[1].color) + 'minor under 30 %, ' + chip(RISK_LEVELS[2].color) + 'serious 30 to 70 %, ' +
     chip(RISK_LEVELS[3].color) + 'severe 70 % or more.';
 }
 function applyPalette(safe) {
   const p = safe ? PALETTES.safe : PALETTES.normal;
   p.risk.forEach((hex, i) => { RISK_LEVELS[i + 1].color = hex; });
+  updateRiskMaterials();
   if (world && world.footprints) world.footprints.dirty = true;
   ROAD_FLOOD_OBJ.setHex(p.roadFlood);
   cbMode = safe;
@@ -1723,7 +2070,6 @@ function applyPalette(safe) {
 $('cb').addEventListener('change', (e) => applyPalette(e.target.checked));
 $('night').addEventListener('change', (e) => {
   night = e.target.checked; nightTarget = night ? 1 : 0;
-  if (world) world.group.traverse(o => { if (o.isInstancedMesh && o.material === WINDOW_MATERIAL) o.visible = night; });
 });
 
 // camera presets: the camera glides to the new view
@@ -1743,9 +2089,9 @@ for (const btn of document.querySelectorAll('[data-cam]')) {
   btn.onclick = () => {
     if (walking) stopWalk();
     const kind = btn.dataset.cam;
-    if (kind === 'top') flyTo([0, 15, 0.01], [0, 0, 0]);
+    if (kind === 'top') flyTo([0, 15 * Math.max(1, 1.2 / camera.aspect), 0.01], [0, 0, 0]);
     else if (kind === 'street') flyTo([0, getHeight(0, 4.3) + 0.55, 4.9], [0, getHeight(0, 0) + 0.45, 0]);
-    else flyTo([7.5, 6.5, 9.5], [0, 0.8, 0]);
+    else { const h = homeView(); flyTo(h.pos, h.target); }
   };
 }
 controls.addEventListener('start', () => { camTween = null; });          // grabbing the view cancels a glide
@@ -1978,7 +2324,7 @@ function updateTip() {
   const tip = $('tip');
   if (cmp.on) { tip.style.display = 'none'; return; }
   if (!selected || !buildings.includes(selected)) { selected = null; tip.style.display = 'none'; return; }
-  const p = new THREE.Vector3(selected.userData.x, selected.userData.topY + 0.1, selected.userData.z).project(camera);
+  const p = new THREE.Vector3(selected.userData.x, selected.userData.topY + 0.1 + (selected.userData.badge.visible ? selected.userData.badgeSize * 1.2 : 0), selected.userData.z).project(camera);
   if (p.z > 1) { tip.style.display = 'none'; return; }
   tip.innerHTML = tipHtml(selected);
   tip.style.display = 'block';
@@ -2054,20 +2400,20 @@ function drawGraph() {
   ctx.clearRect(0, 0, W, H);
   if (!tl) return;
   const padL = 6, padB = 22, plotW = W - padL - 6, plotH = H - padB - 8, x = (t) => padL + t / TL_HOURS * plotW;
-  ctx.fillStyle = '#6aa6e6';                                              // rainfall bars
+  ctx.fillStyle = '#7fb0bd';                                              // rainfall bars
   const bw = plotW / TL_HOURS;
   tl.series.forEach((v, h) => { const bh = v / tl.maxRain * plotH * 0.95; ctx.fillRect(x(h) + 1, 8 + plotH - bh, Math.max(1, bw - 2), bh); });
-  ctx.strokeStyle = simMode ? '#1e6bd6' : '#d6471f'; ctx.lineWidth = 3; ctx.beginPath();        // water level line, or the river flow in the simulation
+  ctx.strokeStyle = simMode ? '#17697a' : '#1d2b36'; ctx.lineWidth = 3; ctx.beginPath();        // water level line, or the river flow in the simulation
   const maxRise = Math.max(tl.peak, 0.5);
   if (simMode) tl.lag.forEach((v, i) => { const f = 0.1 + 0.9 * clamp(v / 6, 0, 3), px = x(i * TL_STEP), py = 8 + plotH - f / 3.7 * plotH * 0.95; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
   else tl.rise.forEach((v, i) => { const px = x(i * TL_STEP), py = 8 + plotH - v / maxRise * plotH * 0.95; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
   ctx.stroke();
-  ctx.strokeStyle = '#223'; ctx.lineWidth = 1.5; ctx.beginPath();         // time cursor
+  ctx.strokeStyle = '#c2571a'; ctx.lineWidth = 1.5; ctx.beginPath();         // time cursor
   ctx.moveTo(x(tlT), 4); ctx.lineTo(x(tlT), 8 + plotH); ctx.stroke();
   ctx.fillStyle = '#556'; ctx.font = '20px system-ui, sans-serif';
   for (const h of [0, 12, 24, 36, 48]) ctx.fillText(h + 'h', clamp(x(h) - 10, 0, W - 34), H - 4);
-  ctx.fillStyle = '#6aa6e6'; ctx.fillRect(W - 250, 12, 14, 14); ctx.fillStyle = '#334'; ctx.fillText('rain (mm/h)', W - 230, 25);
-  ctx.fillStyle = simMode ? '#1e6bd6' : '#d6471f'; ctx.fillRect(W - 250, 34, 14, 14); ctx.fillStyle = '#334'; ctx.fillText(simMode ? 'river inflow' : 'water rise', W - 230, 47);
+  ctx.fillStyle = '#7fb0bd'; ctx.fillRect(W - 250, 12, 14, 14); ctx.fillStyle = '#334'; ctx.fillText('rain (mm/h)', W - 230, 25);
+  ctx.fillStyle = simMode ? '#17697a' : '#1d2b36'; ctx.fillRect(W - 250, 34, 14, 14); ctx.fillStyle = '#334'; ctx.fillText(simMode ? 'river inflow' : 'water rise', W - 230, 47);
 }
 
 function updateTimelineText() {
@@ -2202,7 +2548,7 @@ function addRealScenario(data, source) {
 
 $('rainBtn').onclick = async () => {
   const st = $('rainStatus');
-  if (!currentCfg || currentCfg.kind !== 'place') { st.className = 'bad'; st.textContent = 'Load a real place first (search a city above). Rain data needs a location.'; return; }
+  if (!currentCfg || currentCfg.kind !== 'place') { st.className = 'bad'; st.textContent = 'Load a real place first (open Place and search a city). Rain data needs a location.'; return; }
   const source = $('rainSrc').value;
   $('rainBtn').disabled = true; st.className = 'muted'; st.textContent = 'Fetching rainfall...';
   try {
@@ -2231,13 +2577,13 @@ function startWalk() {
     yaw = Math.atan2(-(u.x - x), -(u.z - z));
   }
   walkPos.set(x, 0, z); walkYaw = yaw; walkPitch = -0.05;
-  camTween = null; controls.enabled = false; camera.rotation.order = 'YXZ'; camera.near = 0.05; camera.updateProjectionMatrix();
+  camTween = null; controls.enabled = false; camera.rotation.order = 'YXZ'; camera.near = 0.05; camera.updateProjectionMatrix(); camera.layers.disable(LAYER_BADGE);
   walking = true; $('walkBtn').textContent = 'Exit walk mode'; $('walkHud').style.display = 'block';
   updateRoute();
 }
 function stopWalk() {
   walking = false; keys.clear();
-  controls.enabled = true; camera.rotation.order = 'XYZ'; camera.near = 0.1; camera.updateProjectionMatrix();
+  controls.enabled = true; camera.rotation.order = 'XYZ'; camera.near = 0.1; camera.updateProjectionMatrix(); camera.layers.enable(LAYER_BADGE);
   camera.position.copy(savedView.p); controls.target.copy(savedView.t); controls.update();
   $('walkBtn').textContent = 'Walk mode'; $('walkHud').style.display = 'none';
   updateRoute();
@@ -2502,8 +2848,6 @@ function paintState(st) {
 }
 function renderCompare() {
   const W = innerWidth, H = innerHeight, x = Math.round(cmp.split * W);
-  world.water.material.uniforms.uTime.value = clock.elapsedTime;
-  world.simWater.mesh.material.uniforms.uTime.value = clock.elapsedTime;
   renderer.setScissorTest(true);
   renderer.setViewport(0, 0, W, H);
   renderer.setScissor(0, 0, x, H); paintState(cmp.A); renderer.render(scene, camera);
@@ -2528,6 +2872,7 @@ function setCompare(on) {
   cmp.on = on;
   $('cmpOn').checked = on;
   $('cmpBox').style.display = on ? 'block' : 'none';
+  if (on) $('secCompare').open = true;
   for (const id of ['wipe', 'wipeA', 'wipeB']) $(id).style.display = on ? 'block' : 'none';
   if (on) {
     tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Play'; rainTarget = 0; stormTarget = 0; selected = null; $('tip').style.display = 'none';
@@ -2570,7 +2915,7 @@ function savePicture() {
     ctx.font = (13 * pr) + 'px system-ui, sans-serif';
     const w = ctx.measureText(text).width + 16 * pr;
     const left = align === 'right' ? x - w : x;
-    ctx.fillStyle = 'rgba(20,24,36,0.82)'; ctx.fillRect(left, y, w, 24 * pr);
+    ctx.fillStyle = 'rgba(29,43,54,0.82)'; ctx.fillRect(left, y, w, 24 * pr);
     ctx.fillStyle = '#fff'; ctx.fillText(text, left + 8 * pr, y + 17 * pr);
   };
   if (cmp.on) {
@@ -2642,14 +2987,30 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   placeSourceMarker(); resetSim();
 });
 
-// keep the 3D view clear of the control panel on wide screens by sliding the picture to the right
+// keep the 3D view clear of the control panel: slide the picture right on wide screens, up on phones
+function viewShift() {
+  const open = !$('ui').classList.contains('closed'), phone = innerWidth <= 700;
+  return { x: open && innerWidth > 900 ? 175 : 0, y: open && phone ? innerHeight * 0.22 : 0 };
+}
+function homeView() {                                     // far enough away for the whole model to fit
+  const o = viewShift(), aspect = (innerWidth - 2 * o.x) / (innerHeight - 2 * o.y), k = Math.max(1.1, 1.5 / aspect) * (o.y ? 1.45 : 1);
+  const tall = Math.max(0, metresToWorld(MAX_ELEV_M) - 3), f = k * (1 + tall * 0.09);      // step back for a stretched map
+  return { pos: [7.2 * f, 5.6 * f, 9.1 * f], target: [0, 0.2 + tall * 0.35, 0] };
+}
 function updateLayout() {
+  const o = viewShift();
   camera.aspect = innerWidth / innerHeight;
-  if (innerWidth > 900) camera.setViewOffset(innerWidth, innerHeight, -175, 0, innerWidth, innerHeight);
+  if (o.x || o.y) camera.setViewOffset(innerWidth, innerHeight, -o.x, o.y, innerWidth, innerHeight);
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 }
+$('panelToggle').onclick = () => {
+  const closed = $('ui').classList.toggle('closed');
+  $('panelToggle').textContent = closed ? 'Show' : 'Hide'; $('panelToggle').setAttribute('aria-expanded', String(!closed));
+  updateLayout();
+};
+{ const h = homeView(); camera.position.set(...h.pos); controls.target.set(...h.target); }
 updateLayout();
 addEventListener('resize', updateLayout);
 
@@ -2664,10 +3025,17 @@ function stepWeather(dt) {
   tmpBottom.lerpColors(SKY_SUNNY.bottom, SKY_NIGHT.bottom, nightT).lerp(tmpStorm.copy(SKY_STORM.bottom).multiplyScalar(dark), storm);
   sky.material.uniforms.uTop.value.copy(tmpTop);
   sky.material.uniforms.uBottom.value.copy(tmpBottom);
-  sun.intensity = (2 - 1.1 * storm) * (1 - nightT) + 0.55 * nightT;
+  sky.material.uniforms.uGlow.value = (1 - storm) * (1 - nightT);
+  sky.material.uniforms.uStars.value = nightT * (1 - storm);
+  sun.intensity = (2.5 - 1.3 * storm) * (1 - nightT) + (0.75 - 0.35 * storm) * nightT;
   sun.color.lerpColors(SUN_DAY, SUN_NIGHT, nightT);
-  ambient.intensity = (0.4 + 0.1 * storm) * (1 - nightT) + 0.3 * nightT;
+  ambient.intensity = (1.4 - 0.1 * storm) * (1 - nightT) + 0.62 * nightT;
   ambient.color.lerpColors(AMB_DAY, AMB_NIGHT, nightT);
+  WINDOW_MATERIAL.emissiveIntensity = Math.max(nightT, storm * 0.35);              // lights come on at night, and a little in a storm
+  WATER.uSun.value = (1 - 0.85 * storm) * (1 - 0.6 * nightT);
+  WATER.uRain.value = clamp(rainCount / 1500, 0, 1);
+  const day = (1 - 0.3 * storm) * (1 - nightT);
+  WATER.uLight.value.setRGB(day + 0.17 * nightT, day + 0.22 * nightT, day + 0.36 * nightT);
 
   rainCount += (rainTarget - rainCount) * Math.min(1, dt * 2);
   const n = Math.min(MAX_DROPS, Math.round(rainCount));
@@ -2675,7 +3043,9 @@ function stepWeather(dt) {
   if (!rain.visible) return;
   for (let i = 0; i < n; i++) {
     dropY[i] -= 10 * dt;
-    if (dropY[i] < getHeight(dropX[i], dropZ[i])) resetDrop(i, false);   // raindrops stop at the ground
+    let floorY = getHeight(dropX[i], dropZ[i]);                            // raindrops stop at the ground or the water
+    if (!simMode && waterLevel > floorY && world.wetMask[cellOf(dropX[i], dropZ[i])]) floorY = waterLevel;
+    if (dropY[i] < floorY) resetDrop(i, false);
     const k = i * 6;
     rainPos[k] = dropX[i];            rainPos[k + 1] = dropY[i];          rainPos[k + 2] = dropZ[i];
     rainPos[k + 3] = dropX[i] + 0.03; rainPos[k + 4] = dropY[i] + 0.35;   rainPos[k + 5] = dropZ[i];
@@ -2691,11 +3061,24 @@ if (new URLSearchParams(location.search).get('debug') === '1') {       // used b
                       screenOf: (i) => { const u = buildings[i].userData; const v = new THREE.Vector3(u.x, u.ground + u.height / 2, u.z).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, metresToWorld, worldToMetres, getHeight };
 }
 
+// slow computer? first draw fewer pixels, then drop the shadows
+let slowSum = 0, slowN = 0, saving = 0;
+function watchSpeed(raw) {
+  if (saving > 1 || document.hidden || loading || simMode || raw > 0.25) return;       // the simulation is slow for other reasons
+  slowSum += raw;
+  if (++slowN < 90) return;
+  if (slowSum / slowN > 1 / 28) {
+    if (++saving === 1) renderer.setPixelRatio(1); else sun.castShadow = false;
+  }
+  slowSum = slowN = 0;
+}
+
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const raw = clock.getDelta(), dt = Math.min(raw, 0.05);
   if (!world) return;
-  world.water.material.uniforms.uTime.value = clock.elapsedTime;
+  watchSpeed(raw);
+  WATER.uTime.value = clock.elapsedTime;
   if (!cmp.on) { if (simMode) stepSimMode(dt); else if (!stepTimeline(dt)) stepWater(); }
   stepWeather(dt);
   if (walking) updateWalk(dt); else { stepCamera(dt); controls.update(); }
