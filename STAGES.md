@@ -1,39 +1,40 @@
 # Flood Risk Visualiser: every stage
 
-Each folder is a complete, runnable version of the project at that stage. Later folders contain everything the earlier ones do, plus one new idea.
+This project was built one step at a time. Each stage below links to the code as it was in that commit.
 
-| Stage | Folder | What it adds |
+| Stage | Commit | What it adds |
 |---|---|---|
-| 1 | `01-spinning-cube` | A spinning cube: scene, camera, renderer, animation loop |
-| 2 | `02-bumpy-terrain` | A wireframe grid with sine-wave hills: vertices and triangles |
-| 3 | `03-elevation-and-lighting` | Terrain from an 8x8 array of heights, with lights and shading |
-| 4 | `04-colours-and-orbit-controls` | Height colours and mouse controls (OrbitControls, import map) |
-| 5 | `05-buildings-and-roads` | Buildings and a road placed on the terrain (getHeight) |
-| 6 | `06-rising-water` | A see-through water plane and a water-level slider |
-| 7 | `07-flooded-highlights` | Buildings and road tiles turn red when flooded, with counters |
-| 8 | `08-scenarios-and-vulnerable` | Rainfall scenario buttons, a comparison table, a vulnerable-buildings list |
-| 9 | `09-shader-water` | Wavy water with a custom shader (waves, light, glints, fresnel) |
-| 10 | `10-heightmap-image` | Terrain loaded from a 64x64 heightmap image |
-| 11 | `11-real-world-units` | Elevations in metres, scale settings, water level shown in metres |
-| 12 | `12-building-types-and-risk` | House/shop/school/hospital, depth-based risk levels, critical facilities |
-| 13 | `13-flow-mode` | Connected flooding: water must reach a place from the map edge |
-| 14 | `14-solid-terrain-and-scenery` | Terrain skirt, building roofs and details, trees, tri-colour land |
-| 15 | `15-rain-and-sky` | Storm sky that darkens, falling rain that scales with the scenario |
-| 16 | `16-readme` | Same app, plus README.md and a screenshot |
-| 17 | `17-github-pages` | README now includes deploy steps for a live demo |
-| 18 | `18-export-report` | CSV download and a printable HTML report: the finished project |
+| 1 | [`d1557f3`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/d1557f3) | A spinning cube: scene, camera, renderer, animation loop |
+| 2 | [`b357d1e`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/b357d1e) | A wireframe grid with sine-wave hills: vertices and triangles |
+| 3 | [`b3fbe2c`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/b3fbe2c) | Terrain from a grid of heights, with lights and shading |
+| 4 | [`f85a84a`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/f85a84a) | Height colours and mouse controls (OrbitControls) |
+| 5 | [`beecaa8`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/beecaa8) | Buildings and a road placed on the terrain |
+| 6 | [`940632d`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/940632d) | A see-through water plane and a water-level slider |
+| 7 | [`b8f7938`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/b8f7938) | Buildings and road tiles turn red when flooded |
+| 8 | [`9c0ed87`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/9c0ed87) | Rainfall scenarios, a comparison table and a vulnerable-buildings list |
+| 9 | [`a418a92`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/a418a92) | Wavy water drawn with a custom shader |
+| 10 | [`ebb2bef`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/ebb2bef) | Terrain loaded from a heightmap image; the app moves to `index.html` |
+| 11 | [`9e96986`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/9e96986) | Elevations in real-world metres, with scale settings |
+| 12 | [`898f580`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/898f580) | Building types, risk levels and critical facilities |
+| 13 | [`a09df22`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/a09df22) | Flow mode: water must reach a place from the map edge |
+| 14 | [`9286d17`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/9286d17) | Solid terrain sides, coloured land, building details and trees |
+| 15 | [`6f1d04a`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/6f1d04a) | Storm sky and falling rain |
+| 16 | [`186f03e`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/186f03e) | README and screenshot |
+| 17 | [`93945a3`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/93945a3) | CSV download and printable HTML report |
+| 18 | [`2948a3d`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/2948a3d) | Live demo link and GitHub Pages steps in the README |
+| 19 | [`d905cf8`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/d905cf8) | Real places: load any area by latitude and longitude, using real elevation and OpenStreetMap data |
+| 20 | [`dfb08a6`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/dfb08a6) | City name search, night view, colour-blind-safe colours and camera presets |
+| 21 | [`419c144`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/419c144) | Walk mode, storm timeline, real rainfall data, evacuation routes and people estimates |
+| 22 | [`8ed5937`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/8ed5937) | Pick an area on a map, and a flowing-water simulation with a river inflow |
+| 23 | [`d0c1aa8`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/d0c1aa8) | Satellite and street map surfaces, more real buildings and a true-size option |
+| 24 | [`41d0ea2`](https://github.com/Nenaa-shah/Flood-Visualiser/tree/41d0ea2) | Compare two situations, save snapshots and pictures, and copy a share link |
 
-## How to run a stage
+The latest version on the `main` branch is the finished project.
 
-1. Open the stage's folder in VS Code (**File, Open Folder**).
-2. Right-click `index.html` and choose **Open with Live Server**.
+## How to run an earlier stage
 
-Each page loads Three.js from the internet, so you need to be online. Stages 10 and up also load `heightmap.png`, so they must be served (Live Server or GitHub Pages), not opened by double-clicking.
+1. Open the stage's commit link and download the code file.
+2. **Stages 1 to 9:** the code is a single file named after the stage, such as `spinning cube`. Add `.html` to the end of the name and open it in a browser.
+3. **Stage 10 onwards:** keep `index.html` and `heightmap.png` in the same folder and serve it with VS Code Live Server or `python3 -m http.server`.
 
-## Notes
-
-- Stages 1 to 9 use a hand-typed 8 by 8 grid of heights. Stages 10 and 11 read it from the original sample heightmap.
-- Stages 12 and up use a new sample heightmap (it adds a bowl on the hillside, which is what makes flow mode in stage 13 interesting) and 10 buildings of four types.
-- Stage 12 shows the simple model, where water rises evenly everywhere. Stage 13 adds flow mode. Compare the two to see the difference.
-- Stage 16 is the same app as stage 15, plus a README and screenshot. Stage 17 adds deploy steps to the README (no code change). Stage 18 adds the CSV and report export.
-- Comments in the later files are numbered sections, so you can compare stage N with stage N+1 and find exactly what changed.
+You need an internet connection for every stage.
