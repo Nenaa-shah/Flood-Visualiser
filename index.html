@@ -98,6 +98,11 @@
   <h2>View</h2>
   <label style="display:block"><input type="checkbox" id="night"> Night</label>
   <label style="display:block;margin:3px 0"><input type="checkbox" id="cb"> Colour-blind-safe colours</label>
+  <label style="display:block;margin:3px 0">Terrain surface:
+    <select id="surface"><option value="colours">Height colours</option><option value="satellite">Satellite photo</option><option value="street">Street map</option></select>
+  </label>
+  <div id="surfaceInfo" class="muted"></div>
+  <label style="display:block;margin:3px 0"><input type="checkbox" id="trueSize"> True-size building shapes <span class="muted">(otherwise small ones are enlarged)</span></label>
   <div style="margin-top:4px"><button data-cam="top">Top view</button><button data-cam="street">Street level</button><button data-cam="reset">Reset view</button><button id="walkBtn">Walk mode</button></div>
 
   <h2>Water</h2>
@@ -167,6 +172,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /* ======================================================================
    1. SETTINGS
@@ -263,7 +269,7 @@ const worldToMetres = (y) => y / WORLD_PER_M + MIN_ELEV_M;
 
 let data = [], elev = new Float32Array(1), N = 1;
 let buildings = [], roadTiles = [], scenarios = [], CRITICAL_TOTAL = 0;
-let currentCfg = null, TOTAL_PEOPLE = 0, tlMode = false, tlPlaying = false;
+let world_footprints = null, currentCfg = null, TOTAL_PEOPLE = 0, tlMode = false, tlPlaying = false;
 let world = null;                      // everything that belongs to the current map
 
 // ground height (scene units) at any x, z, blending the four nearest points
@@ -458,6 +464,8 @@ const waterVertex = `
 const waterFragment = `
   uniform vec3 uColor;
   uniform vec3 uSunDir;
+  uniform vec3 uSkyTop;
+  uniform vec3 uSkyBottom;
   uniform sampler2D uWetMap;
   varying vec3 vWorldPos;
   varying vec2 vUv;
@@ -476,6 +484,9 @@ const waterFragment = `
     float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
 
     vec3 color = uColor * diffuse + vec3(spec);
+    vec3 refl = reflect(-viewDir, n);                                          // mirror the sky in the water
+    vec3 skyCol = mix(uSkyBottom, uSkyTop, smoothstep(-0.05, 0.6, refl.y));
+    color = mix(color, skyCol, clamp(fresnel * 0.9 + 0.1, 0.0, 1.0)) + vec3(pow(max(dot(refl, uSunDir), 0.0), 250.0));
     float shore = smoothstep(0.5, 0.8, wet);
     color = mix(vec3(0.85, 0.94, 1.0), color, shore);
     float alpha = clamp(mix(0.5, 0.9, fresnel) + spec * 0.3, 0.0, 1.0);
@@ -505,6 +516,8 @@ function buildWater(group) {
         uWetMap: { value: wetTex },
         uColor: { value: new THREE.Color(0x2288ff) },
         uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
+        uSkyTop: { value: sky.material.uniforms.uTop.value },
+        uSkyBottom: { value: sky.material.uniforms.uBottom.value },
       },
       transparent: true,
       side: THREE.DoubleSide,
@@ -517,16 +530,57 @@ function buildWater(group) {
 }
 
 const WINDOW_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xffe08a });
+const ROOF_COLORS = { house: 0x9c4a3a, shop: 0x4a6fa5, school: 0xd9a441, hospital: 0xe4e7ec };
+let trueSize = false;
+function prepareShape(spec) {                              // outline relative to its centre; small ones are enlarged unless true size is on
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, z] of spec.poly) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  const D = Math.max(x1 - x0, z1 - z0, 1e-4), sc = trueSize ? 1 : clamp(0.14 / D, 1, 8);
+  return { rel: spec.poly.map(([x, z]) => [(x - spec.x) * sc, (z - spec.z) * sc]), size: Math.max(D * sc, 0.02) };
+}
+function polyWindows(shape, height) {
+  let a2 = 0; const r = shape.rel;
+  for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a2 += p[0] * q[1] - q[0] * p[1]; }
+  const sgn = a2 > 0 ? 1 : -1, ww = clamp(shape.size * 0.07, 0.007, 0.04), rows = clamp(Math.floor(height / (ww * 3.2)), 1, 6), mats = [];
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < r.length && mats.length < 200; i++) {
+    const p = r[i], q = r[(i + 1) % r.length], dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz);
+    const cnt = Math.floor(L / (ww * 2.6));
+    if (cnt < 1) continue;
+    const nx = sgn * dz / L, nz = -sgn * dx / L;                       // outward normal of this wall
+    for (let k = 0; k < cnt; k++) for (let row = 0; row < rows; row++) {
+      if (((i * 7 + k * 13 + row * 5) % 4) === 0) continue;               // some windows stay dark
+      const u = (k + 0.5) / cnt;
+      dummy.position.set(p[0] + dx * u + nx * 0.004, (row + 1) / (rows + 1) * height, p[1] + dz * u + nz * 0.004);
+      dummy.rotation.set(0, Math.atan2(nx, nz), 0); dummy.updateMatrix(); mats.push(dummy.matrix.clone());
+      if (mats.length >= 200) break;
+    }
+  }
+  const lit = new THREE.InstancedMesh(new THREE.BoxGeometry(ww, ww, 0.012), WINDOW_MATERIAL, Math.max(1, mats.length));
+  mats.forEach((m, i) => lit.setMatrixAt(i, m));
+  lit.count = mats.length;
+  return lit;
+}
+
 function createBuilding(spec, group) {
   const T = BUILDING_TYPES[spec.type];
-  const size = spec.size ?? T.size;
+  const shape = spec.poly && spec.poly.length >= 3 ? prepareShape(spec) : null;
+  const size = shape ? shape.size : (spec.size ?? T.size);
   const height = Math.max(0.08, spec.heightM != null ? spec.heightM * WORLD_PER_M : T.height);
   const foundation = Math.max(0.1, size * 0.6);          // walls reach below the ground so slopes never show gaps
 
   const g = new THREE.Group();
   const wallMat = new THREE.MeshStandardMaterial({ color: T.color });
-  const walls = new THREE.Mesh(new THREE.BoxGeometry(size, height + foundation, size), wallMat);
-  walls.position.y = height / 2 - foundation / 2;
+  let walls;
+  if (shape) {                                           // the real outline, pushed up to the building's height
+    const sh = new THREE.Shape(shape.rel.map(([px, pz]) => new THREE.Vector2(px, -pz)));
+    const geo = new THREE.ExtrudeGeometry(sh, { depth: height + foundation, bevelEnabled: false });
+    geo.rotateX(-Math.PI / 2); geo.translate(0, -foundation, 0);
+    walls = new THREE.Mesh(geo, [new THREE.MeshStandardMaterial({ color: ROOF_COLORS[spec.type] }), wallMat]);   // group 0 = roof, group 1 = walls
+  } else {
+    walls = new THREE.Mesh(new THREE.BoxGeometry(size, height + foundation, size), wallMat);
+    walls.position.y = height / 2 - foundation / 2;
+  }
   g.add(walls);
 
   const part = (geo, color, px, py, pz, ry = 0) => {
@@ -534,7 +588,14 @@ function createBuilding(spec, group) {
     m.position.set(px, py, pz); m.rotation.y = ry; g.add(m);
   };
   let extra = size * 0.1;
-  if (spec.type === 'house') {                           // pitched roof
+  if (shape) {
+    extra = 0.02;
+    if (spec.type === 'hospital') {                      // red cross on the roof
+      const cs = Math.min(size * 0.5, 0.2);
+      part(new THREE.BoxGeometry(cs, 0.012, cs * 0.3), 0xd62828, 0, height + 0.01, 0);
+      part(new THREE.BoxGeometry(cs * 0.3, 0.012, cs), 0xd62828, 0, height + 0.01, 0);
+    }
+  } else if (spec.type === 'house') {                           // pitched roof
     part(new THREE.ConeGeometry(size * 0.78, size * 0.56, 4), 0x9c4a3a, 0, height + size * 0.28, 0, Math.PI / 4);
     extra = size * 0.56;
   } else if (spec.type === 'shop') {                     // flat roof with a blue awning
@@ -551,9 +612,12 @@ function createBuilding(spec, group) {
   }
 
   // windows: small yellow rectangles on all four walls, only visible at night
+  let lit;
+  if (shape) lit = polyWindows(shape, height);
+  else {
   const cols = size > 0.5 ? 3 : 2, rows = clamp(Math.floor(height / (size * 0.6)), 1, 5);
   const ww = size * 0.13, wh = size * 0.13;
-  const lit = new THREE.InstancedMesh(new THREE.BoxGeometry(ww, wh, 0.012), WINDOW_MATERIAL, cols * rows * 4);
+  lit = new THREE.InstancedMesh(new THREE.BoxGeometry(ww, wh, 0.012), WINDOW_MATERIAL, cols * rows * 4);
   const dummy = new THREE.Object3D();
   const rnd = seededRandom(Math.round(spec.x * 1000) * 7919 + Math.round(spec.z * 1000));
   let wn = 0;
@@ -569,6 +633,7 @@ function createBuilding(spec, group) {
     }
   }
   lit.count = wn;
+  }
   lit.visible = night;
   g.add(lit);
 
@@ -663,6 +728,51 @@ function buildTrees(group) {                              // decoration for the 
   group.add(trunks, leaves);
 }
 
+
+// every other building outline from OpenStreetMap, at true size, merged into one mesh; coloured by flood depth
+function buildFootprints(group, items) {
+  const geos = [], meta = [], rand = seededRandom(99);
+  let vtx = 0;
+  for (const it of items) {
+    if (!it.poly || it.poly.length < 3) continue;
+    const shape = new THREE.Shape(it.poly.map(([x, z]) => new THREE.Vector2(x - it.x, -(z - it.z))));
+    const h = Math.max(0.012, it.heightM * WORLD_PER_M), ground = getHeight(it.x, it.z);
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: h + 0.03, bevelEnabled: false });
+    geo.rotateX(-Math.PI / 2); geo.translate(it.x, ground - 0.03, it.z);
+    const n = geo.attributes.position.count, col = new Float32Array(n * 3), tone = 0.78 + rand() * 0.16;
+    for (let i = 0; i < n; i++) { col[3 * i] = tone; col[3 * i + 1] = tone * 0.96; col[3 * i + 2] = tone * 0.9; }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geos.push(geo);
+    meta.push({ start: vtx, count: n, x: it.x, z: it.z, ground, h, risk: 0, tone });
+    vtx += n;
+  }
+  if (!geos.length) return null;
+  const mesh = new THREE.Mesh(mergeGeometries(geos, false), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }));
+  geos.forEach(g => g.dispose());
+  group.add(mesh);
+  return { mesh, meta, dirty: false };
+}
+const tmpRiskColor = new THREE.Color();
+function updateFootprints() {
+  const fp = world && world.footprints;
+  if (!fp) return;
+  const col = fp.mesh.geometry.attributes.color;
+  let changed = false;
+  for (const m of fp.meta) {
+    const cell = cellOf(m.x, m.z);
+    let depthW = 0;
+    if (simMode) { const dm = world.sim.d[cell]; depthW = dm >= SIM_WET ? dm * WORLD_PER_M : 0; }
+    else if (world.wetMask[cell] === 1 && waterLevel > m.ground) depthW = waterLevel - m.ground;
+    const share = depthW / m.h, risk = depthW <= 0 ? 0 : share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
+    if (risk === m.risk && !fp.dirty) continue;
+    m.risk = risk; changed = true;
+    if (risk) tmpRiskColor.setHex(RISK_LEVELS[risk].color); else tmpRiskColor.setRGB(m.tone, m.tone * 0.96, m.tone * 0.9);
+    for (let i = m.start; i < m.start + m.count; i++) col.setXYZ(i, tmpRiskColor.r, tmpRiskColor.g, tmpRiskColor.b);
+  }
+  fp.dirty = false;
+  if (changed) col.needsUpdate = true;
+}
+
 function buildWorld(cfg) {
   selected = null; tlMode = false; tlPlaying = false;
   if (world) { scene.remove(world.group); disposeTree(world.group); }
@@ -693,6 +803,7 @@ function buildWorld(cfg) {
     return m;
   });
 
+  if (cfg.context && cfg.context.length) world_footprints = buildFootprints(group, cfg.context); else world_footprints = null;
   const routeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0x19d36b }), roadTiles.length + 80);
   routeMesh.count = 0; routeMesh.frustumCulled = false; routeMesh.renderOrder = 5;
   group.add(routeMesh);
@@ -704,7 +815,7 @@ function buildWorld(cfg) {
   srcMarker.rotation.x = Math.PI; srcMarker.visible = false; group.add(srcMarker);
   simSrc = autoSource(sim);
 
-  world = { group, terrain: terrainMesh, sim, simWater, srcMarker, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
+  world = { group, footprints: world_footprints, terrain: terrainMesh, sim, simWater, srcMarker, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
             roadMesh: roads.mesh, markers, name: cfg.name, routeMesh };
   scenarios = cfg.scenarios;
   world.group.traverse(o => { if (o.isInstancedMesh && o.material === WINDOW_MATERIAL) o.visible = night; });
@@ -714,7 +825,7 @@ function buildWorld(cfg) {
   slider.step = slider.max / 200;
   $('exag').value = String(Math.round(EXAGGERATION));
   $('exagText').textContent = Math.round(EXAGGERATION) + 'x';
-  $('credits').innerHTML = cfg.credits || '';
+  surfaceCredit = ''; refreshCredits();
   $('scenarioNote').textContent = cfg.scenarioNote || '';
   renderScenarioButtons();
   refreshAnalysis();
@@ -724,6 +835,7 @@ function buildWorld(cfg) {
   $('simQText').innerHTML = simQ + ' m&sup3;/s';
   placeSourceMarker();
   applySimMode();
+  applySurface($('surface').value);
 }
 
 /* ======================================================================
@@ -947,6 +1059,8 @@ const simVertex = `
 `;
 const simFragment = `
   uniform vec3 uSunDir;
+  uniform vec3 uSkyTop;
+  uniform vec3 uSkyBottom;
   varying float vDepth;
   varying vec3 vWorldPos;
   void main() {
@@ -960,6 +1074,9 @@ const simFragment = `
     float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
     vec3 shallow = vec3(0.45, 0.82, 0.95), deep = vec3(0.04, 0.22, 0.62);
     vec3 color = mix(shallow, deep, smoothstep(0.0, 5.0, vDepth)) * diffuse + vec3(spec);
+    vec3 refl = reflect(-viewDir, n);
+    vec3 skyCol = mix(uSkyBottom, uSkyTop, smoothstep(-0.05, 0.6, refl.y));
+    color = mix(color, skyCol, clamp(fresnel * 0.9 + 0.1, 0.0, 1.0)) + vec3(pow(max(dot(refl, uSunDir), 0.0), 250.0));
     color = mix(vec3(0.9, 0.96, 1.0), color, smoothstep(0.04, 0.3, vDepth));   // pale foam at the edge
     float alpha = clamp(mix(0.55, 0.92, smoothstep(0.0, 1.5, vDepth)) + fresnel * 0.1 + spec * 0.3, 0.0, 1.0);
     gl_FragColor = vec4(color, alpha);
@@ -973,7 +1090,8 @@ function buildSimWater(group) {
   geo.setAttribute('aDepth', new THREE.BufferAttribute(depth, 1));
   const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
     vertexShader: simVertex, fragmentShader: simFragment,
-    uniforms: { uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() } },
+    uniforms: { uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
+                uSkyTop: { value: sky.material.uniforms.uTop.value }, uSkyBottom: { value: sky.material.uniforms.uBottom.value } },
     transparent: true, side: THREE.DoubleSide, depthWrite: false,
   }));
   mesh.frustumCulled = false; mesh.visible = false;
@@ -1078,6 +1196,7 @@ function updateFlooding() {
     world.roadMesh.instanceColor.needsUpdate = true;
   }
   if (!simMode) uploadWetTexture();
+  updateFootprints();
 
   const s = summarise(ev);
   $('stats').innerHTML =
@@ -1290,7 +1409,7 @@ async function fetchOsm(frame) {
   const query =
     '[out:json][timeout:25][bbox:' + [b.south, b.west, b.north, b.east].map(v => v.toFixed(6)).join(',') + '];\n' +
     'nwr["amenity"~"^(hospital|clinic|school|college|university|kindergarten)$"];\nout tags center 250;\n' +
-    'way["building"];\nout tags center 800;\n' +
+    'way["building"];\nout tags geom 1200;\n' +
     'way["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"];\nout tags geom 500;';
   let lastErr = new Error('no server answered');
   for (const url of OVERPASS_URLS) {
@@ -1326,22 +1445,34 @@ function peopleFor(type, tags) {
 }
 
 function parseOsm(elements, frame) {
-  const crit = [], plain = [], roads = [], seen = new Set();
+  const crit = [], plain = [], roads = [], seen = new Set(), polyById = new Map();
+  for (const el of elements) {                              // building outlines, in scene units
+    if (el.type === 'way' && el.tags && el.tags.building && Array.isArray(el.geometry) && el.geometry.length >= 4) {
+      const pts = el.geometry.map(p => frame.toScene(p.lat, p.lon));
+      if (pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) pts.pop();
+      if (pts.length >= 3) polyById.set(el.type + el.id, pts);
+    }
+  }
   for (const el of elements) {
     const tags = el.tags || {};
     if (el.type === 'way' && tags.highway && Array.isArray(el.geometry)) {
       roads.push(el.geometry.map(p => frame.toScene(p.lat, p.lon)));
       continue;
     }
-    const c = el.type === 'node' ? { lat: el.lat, lon: el.lon } : el.center;
+    let c = el.type === 'node' ? { lat: el.lat, lon: el.lon } : el.center;
+    if (!c && Array.isArray(el.geometry) && el.geometry.length) {
+      c = { lat: el.geometry.reduce((a, p) => a + p.lat, 0) / el.geometry.length, lon: el.geometry.reduce((a, p) => a + p.lon, 0) / el.geometry.length };
+    }
     if (!c || typeof c.lat !== 'number' || typeof c.lon !== 'number') continue;
     const key = el.type + el.id;
     if (seen.has(key)) continue;
     seen.add(key);
-    const [x, z] = frame.toScene(c.lat, c.lon);
+    let [x, z] = frame.toScene(c.lat, c.lon);
+    const poly = polyById.get(key) || null;
+    if (poly) { x = poly.reduce((a, p) => a + p[0], 0) / poly.length; z = poly.reduce((a, p) => a + p[1], 0) / poly.length; }
     if (Math.abs(x) > 4.85 || Math.abs(z) > 4.85) continue;
     const type = classify(tags);
-    const item = { type, x, z, tags, heightM: heightMetres(tags, type), size: BUILDING_TYPES[type].placeSize, people: peopleFor(type, tags),
+    const item = { type, x, z, tags, poly, heightM: heightMetres(tags, type), size: BUILDING_TYPES[type].placeSize, people: peopleFor(type, tags),
                    name: typeof tags.name === 'string' && tags.name.trim() ? tags.name.trim().slice(0, 40) : '' };
     (BUILDING_TYPES[type].critical ? crit : plain).push(item);
   }
@@ -1359,14 +1490,17 @@ function parseOsm(elements, frame) {
   // each drawn ordinary building stands for plain.length / (number drawn) buildings, so people totals cover the whole area
   const drawnPlain = chosen.filter(it => !BUILDING_TYPES[it.type].critical).length;
   const weight = drawnPlain ? Math.max(1, plain.length / drawnPlain) : 1;
+  const chosenSet = new Set(chosen);
+  const context = [...crit, ...plain].filter(it => it.poly && !chosenSet.has(it)).slice(0, 1200)
+    .map(it => ({ poly: it.poly, x: it.x, z: it.z, heightM: it.heightM }));           // every other outline, drawn at true size
   const counts = {};
   const specs = chosen.map(it => {
     counts[it.type] = (counts[it.type] || 0) + 1;
-    return { type: it.type, x: it.x, z: it.z, size: it.size, heightM: it.heightM, people: it.people,
+    return { type: it.type, x: it.x, z: it.z, size: it.size, heightM: it.heightM, people: it.people, poly: it.poly,
              weight: BUILDING_TYPES[it.type].critical ? 1 : weight,
              name: it.name || BUILDING_TYPES[it.type].label + ' ' + counts[it.type] };
   });
-  return { specs, roads, total: crit.length + plain.length };
+  return { specs, roads, context, total: crit.length + plain.length };
 }
 
 async function geocode(query) {                      // turns a place name into coordinates (Nominatim, OpenStreetMap)
@@ -1410,10 +1544,10 @@ async function loadPlace(lat, lon, widthKm, setStatus, label) {
   const unitsPerM = 10 / frame.widthM;
   const exaggeration = clamp(2.7 / ((maxM - minM) * unitsPerM), 1, Math.max(1, Math.min(20, 0.05 / unitsPerM)));
 
-  let specs = [], roads = [], osmNote = '', osmTotal = 0;
+  let specs = [], roads = [], context = [], osmNote = '', osmTotal = 0;
   if (osm.status === 'fulfilled') {
     const parsed = parseOsm(osm.value, frame);
-    specs = parsed.specs; roads = parsed.roads; osmTotal = parsed.total;
+    specs = parsed.specs; roads = parsed.roads; osmTotal = parsed.total; context = parsed.context;
     if (!specs.length) osmNote = 'No buildings found in OpenStreetMap for this area.';
   } else {
     osmNote = 'Buildings and roads could not be loaded (' + osm.reason.message + '). Showing terrain only. Try again in a minute.';
@@ -1423,7 +1557,7 @@ async function loadPlace(lat, lon, widthKm, setStatus, label) {
   const cfg = {
     kind: 'place', name: (label ? label + ' ' : 'Place ') + '(' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ', ' + widthKm + ' km wide)',
     lat, lon, widthKm, widthM: frame.widthM, minM, maxM, exaggeration, data: grid,
-    buildingSpecs: specs, roads, roadWidth: 0.12, trees: false,
+    buildingSpecs: specs, context, roads, roadWidth: 0.12, trees: false,
     scenarios: placeScenarios(baseM, maxM), refLevelM: baseM, refName: lo < 0 ? 'sea level' : 'the lowest ground',
     scenarioNote: 'Scenarios here are assumed water-level rises, not calculated from rainfall.',
     credits: (label ? 'Place search: Nominatim / &copy; OpenStreetMap contributors. ' : '') + 'Elevation: Terrain Tiles on AWS Open Data (<a href="https://registry.opendata.aws/terrain-tiles" target="_blank" rel="noopener">registry.opendata.aws/terrain-tiles</a>). ' +
@@ -1548,6 +1682,7 @@ function renderLegend() {
 function applyPalette(safe) {
   const p = safe ? PALETTES.safe : PALETTES.normal;
   p.risk.forEach((hex, i) => { RISK_LEVELS[i + 1].color = hex; });
+  if (world && world.footprints) world.footprints.dirty = true;
   ROAD_FLOOD_OBJ.setHex(p.roadFlood);
   cbMode = safe;
   renderLegend();
@@ -2025,7 +2160,7 @@ function addRealScenario(data, source) {
   currentCfg.scenarios = currentCfg.scenarios.filter(x => !x.real).concat(sc);
   scenarios = currentCfg.scenarios;
   if (!/Open-Meteo/.test(currentCfg.credits)) currentCfg.credits += ' Rainfall: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).';
-  $('credits').innerHTML = currentCfg.credits;
+  refreshCredits();
   renderScenarioButtons();
   refreshAnalysis();
   setTimeline(scenarios.length - 1);
@@ -2198,6 +2333,76 @@ $('pickSearchBtn').onclick = pickSearch;
 $('pickSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') pickSearch(); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('mapModal').style.display === 'block') closePicker(); });
 
+
+/* ======================================================================
+   TERRAIN SURFACE: satellite photo or street map draped over the terrain
+   ====================================================================== */
+const SURFACES = {
+  satellite: { url: (z, x, y) => 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/' + z + '/' + y + '/' + x,
+               maxZ: 18, credit: 'Imagery: Esri, Maxar, Earthstar Geographics, and the GIS User Community.' },
+  street:    { url: (z, x, y) => 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png',
+               maxZ: 18, credit: 'Map: &copy; OpenStreetMap contributors.' },
+};
+let surfaceToken = 0, surfaceCredit = '';
+function refreshCredits() { $('credits').innerHTML = (currentCfg ? currentCfg.credits : '') + (surfaceCredit ? ' ' + surfaceCredit : ''); }
+
+function loadTileFrom(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img); img.onerror = () => reject(new Error('tile failed')); img.src = url;
+  });
+}
+async function buildSurfaceTexture(src) {
+  const frame = makeFrame(currentCfg.lat, currentCfg.lon, currentCfg.widthM), half = frame.wm / 2;
+  const toPx = (mx, my, z) => [(mx + C_EARTH / 2) / C_EARTH * 256 * 2 ** z, (C_EARTH / 2 - my) / C_EARTH * 256 * 2 ** z];
+  let z = clamp(Math.ceil(Math.log2(1024 * C_EARTH / (256 * frame.wm))), 0, src.maxZ), r;
+  for (;;) {
+    const [x0, y0] = toPx(frame.cx - half, frame.cy + half, z), [x1, y1] = toPx(frame.cx + half, frame.cy - half, z);
+    r = { x0, y0, x1, y1, tx0: Math.floor(x0 / 256), tx1: Math.floor(x1 / 256), ty0: Math.floor(y0 / 256), ty1: Math.floor(y1 / 256) };
+    if ((r.tx1 - r.tx0 + 1) * (r.ty1 - r.ty0 + 1) <= 36 || z === 0) break;
+    z--;
+  }
+  const jobs = [];
+  for (let ty = r.ty0; ty <= r.ty1; ty++) for (let tx = r.tx0; tx <= r.tx1; tx++) jobs.push(loadTileFrom(src.url(z, tx, ty)).then(img => ({ img, tx, ty })));
+  const results = await Promise.allSettled(jobs), ok = results.filter(x => x.status === 'fulfilled').map(x => x.value);
+  if (!ok.length) throw new Error('the image service did not answer, or it blocks use inside web pages');
+  const mosaic = document.createElement('canvas');
+  mosaic.width = (r.tx1 - r.tx0 + 1) * 256; mosaic.height = (r.ty1 - r.ty0 + 1) * 256;
+  const mctx = mosaic.getContext('2d');
+  for (const t of ok) mctx.drawImage(t.img, (t.tx - r.tx0) * 256, (t.ty - r.ty0) * 256);
+  const out = document.createElement('canvas'); out.width = out.height = 1024;
+  out.getContext('2d').drawImage(mosaic, r.x0 - r.tx0 * 256, r.y0 - r.ty0 * 256, r.x1 - r.x0, r.y1 - r.y0, 0, 0, 1024, 1024);
+  const tex = new THREE.CanvasTexture(out);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = renderer.capabilities.getMaxAnisotropy(); tex.needsUpdate = true;
+  return { tex, missing: results.length - ok.length };
+}
+async function applySurface(kind) {
+  const token = ++surfaceToken, info = $('surfaceInfo');
+  if (!world) return;
+  const mat = world.terrain.material;
+  const plain = (note) => {
+    if (mat.map) { mat.map.dispose(); mat.map = null; }
+    mat.vertexColors = true; mat.needsUpdate = true; surfaceCredit = ''; refreshCredits(); info.textContent = note || '';
+  };
+  if (kind === 'colours') { plain(''); return; }
+  if (!currentCfg || currentCfg.kind !== 'place') { plain('Satellite and street views need a real place. Search a city first.'); return; }
+  info.textContent = 'Loading imagery...';
+  try {
+    const { tex, missing } = await buildSurfaceTexture(SURFACES[kind]);
+    if (token !== surfaceToken || !world || world.terrain.material !== mat) { tex.dispose(); return; }
+    if (mat.map) mat.map.dispose();
+    mat.map = tex; mat.vertexColors = false; mat.needsUpdate = true;
+    surfaceCredit = SURFACES[kind].credit; refreshCredits();
+    info.textContent = missing ? missing + ' image tiles were missing, so part of the ground is blank.' : '';
+  } catch (err) {
+    if (token !== surfaceToken) return;
+    $('surface').value = 'colours';
+    plain('Could not load the imagery: ' + err.message + '.');
+  }
+}
+$('surface').addEventListener('change', (e) => applySurface(e.target.value));
+$('trueSize').addEventListener('change', (e) => { trueSize = e.target.checked; if (currentCfg) showMap({ ...currentCfg }, worldToMetres(targetLevel)); });
+
 // ---- flood model controls ----
 $('simOn').addEventListener('change', (e) => { simMode = e.target.checked; applySimMode(); });
 $('simQ').addEventListener('input', (e) => { simQ = parseFloat(e.target.value); $('simQText').innerHTML = simQ + ' m&sup3;/s'; resetSim(); });
@@ -2262,7 +2467,7 @@ function stepWeather(dt) {
 if (new URLSearchParams(location.search).get('debug') === '1') {       // used by automated tests
   window.floodApp = { get buildings() { return buildings; }, get roadTiles() { return roadTiles; }, get data() { return data; },
                       get cfg() { return currentCfg; }, pick: (x, y) => { const b = buildingAt(x, y); selected = b; updateRoute(); return b && b.userData.name; },
-                      get route() { return route; }, get tl() { return tl; }, seek, stepTimeline, get walking() { return walking; }, get sim() { return world.sim; }, get simSrc() { return simSrc; }, setSim: (on) => { $('simOn').checked = on; simMode = on; applySimMode(); }, get peak() { return simPeak; },
+                      get route() { return route; }, get tl() { return tl; }, seek, stepTimeline, get walking() { return walking; }, get footprintCount() { return world.footprints ? world.footprints.meta.length : 0; }, get sim() { return world.sim; }, get simSrc() { return simSrc; }, setSim: (on) => { $('simOn').checked = on; simMode = on; applySimMode(); }, get peak() { return simPeak; },
                       screenOf: (i) => { const u = buildings[i].userData; const v = new THREE.Vector3(u.x, u.ground + u.height / 2, u.z).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, metresToWorld, worldToMetres, getHeight };
 }
 
