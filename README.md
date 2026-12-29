@@ -4,7 +4,7 @@ An interactive 3D scene that shows how flooding could affect an area. Raise the 
 
 ![Heavy rain scenario with flooded buildings highlighted](screenshot.png)
 
-**Live demo:** https://YOUR-USERNAME.github.io/YOUR-REPO/ (replace after you publish it, see [Deploy](#deploy-on-github-pages))
+**Live demo:** https://nenaa-shah.github.io/Flood-visualiser/
 
 ## What it does
 
