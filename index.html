@@ -7,7 +7,7 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe8ff;
                font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  #ui { position: fixed; top: 12px; left: 12px; width: 340px; max-height: calc(100vh - 24px);
+  #ui { z-index: 5; position: fixed; top: 12px; left: 12px; width: 340px; max-height: calc(100vh - 24px);
         overflow-y: auto; box-sizing: border-box; padding: 12px 14px;
         background: rgba(255,255,255,0.93); border-radius: 10px; font-size: 13px; line-height: 1.4;
         box-shadow: 0 2px 12px rgba(0,0,0,0.25); }
@@ -45,6 +45,13 @@
   #mapModal .bar { padding: 8px 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; background: #f3f5fa; }
   #mapModal input[type=text] { font: inherit; padding: 4px 6px; border: 1px solid #aab; border-radius: 6px; min-width: 190px; }
   #pickMap { flex: 1; min-height: 200px; }
+  #wipe { position: fixed; top: 0; bottom: 0; width: 22px; margin-left: -11px; cursor: ew-resize; z-index: 4; display: none; touch-action: none; }
+  #wipe::before { content: ''; position: absolute; left: 10px; width: 2px; top: 0; bottom: 0; background: #fff; box-shadow: 0 0 5px rgba(0,0,0,0.7); }
+  #wipe::after { content: '\2194'; position: absolute; top: 50%; left: 0; width: 22px; height: 22px; margin-top: -11px; border-radius: 50%;
+                 background: #fff; text-align: center; line-height: 22px; font-size: 14px; box-shadow: 0 1px 6px rgba(0,0,0,0.5); }
+  .wipeLabel { position: fixed; top: 10px; z-index: 4; background: rgba(20,24,36,0.82); color: #fff; padding: 3px 9px; border-radius: 6px;
+               font-size: 12px; display: none; pointer-events: none; max-width: 40vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #cmpTable td:nth-child(2), #cmpTable td:nth-child(3) { text-align: center; }
   #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
            padding: 24px; background: #fff; color: #222; font-size: 16px; z-index: 10; }
 </style>
@@ -61,6 +68,7 @@
 
 <div id="tip"></div>
 <div id="walkHud"></div>
+<div id="wipe"></div><div id="wipeA" class="wipeLabel"></div><div id="wipeB" class="wipeLabel"></div>
 
 <div id="mapModal">
   <div class="box">
@@ -160,6 +168,24 @@
 
   <h2>Most vulnerable buildings</h2>
   <div id="vulnerable"></div>
+
+  <h2>Compare and share</h2>
+  <label style="display:block"><input type="checkbox" id="cmpOn"> <b>Compare two situations</b> (wipe)</label>
+  <div id="cmpBox" style="display:none;margin-top:4px">
+    <div>Left (A): <select id="cmpA" style="max-width:240px"></select></div>
+    <div style="margin-top:3px">Right (B): <select id="cmpB" style="max-width:240px"></select></div>
+    <input id="cmpSplit" type="range" min="3" max="97" step="1" value="50" style="width:100%;margin-top:4px">
+    <div class="muted">Drag the white bar over the 3D view, or use this slider. Live simulation is paused while comparing.</div>
+    <div id="cmpTable" style="margin-top:4px"></div>
+  </div>
+  <div style="margin-top:4px">
+    <input id="snapName" type="text" placeholder="Snapshot name (optional)" style="width:150px">
+    <button id="snapBtn">Save snapshot</button>
+  </div>
+  <div class="muted">A snapshot keeps the current water (level or simulation) so you can compare it later. Up to 6 are kept.</div>
+  <div style="margin-top:4px"><button id="pngBtn">Save picture</button><button id="shareBtn">Copy share link</button></div>
+  <input id="shareUrl" type="text" readonly style="display:none;width:100%;box-sizing:border-box;margin-top:3px;font-size:11px">
+  <div id="shareInfo" class="muted"></div>
 
   <h2>Report</h2>
   <button id="csvBtn">Download CSV</button><button id="reportBtn">Download report</button>
@@ -753,7 +779,7 @@ function buildFootprints(group, items) {
   return { mesh, meta, dirty: false };
 }
 const tmpRiskColor = new THREE.Color();
-function updateFootprints() {
+function updateFootprints(force) {
   const fp = world && world.footprints;
   if (!fp) return;
   const col = fp.mesh.geometry.attributes.color;
@@ -764,7 +790,7 @@ function updateFootprints() {
     if (simMode) { const dm = world.sim.d[cell]; depthW = dm >= SIM_WET ? dm * WORLD_PER_M : 0; }
     else if (world.wetMask[cell] === 1 && waterLevel > m.ground) depthW = waterLevel - m.ground;
     const share = depthW / m.h, risk = depthW <= 0 ? 0 : share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
-    if (risk === m.risk && !fp.dirty) continue;
+    if (risk === m.risk && !fp.dirty && !force) continue;
     m.risk = risk; changed = true;
     if (risk) tmpRiskColor.setHex(RISK_LEVELS[risk].color); else tmpRiskColor.setRGB(m.tone, m.tone * 0.96, m.tone * 0.9);
     for (let i = m.start; i < m.start + m.count; i++) col.setXYZ(i, tmpRiskColor.r, tmpRiskColor.g, tmpRiskColor.b);
@@ -774,6 +800,8 @@ function updateFootprints() {
 }
 
 function buildWorld(cfg) {
+  if (cmp.on) { cmp.on = false; $('cmpOn').checked = false; $('cmpBox').style.display = 'none'; for (const id of ['wipe', 'wipeA', 'wipeB']) $(id).style.display = 'none'; renderer.setScissorTest(false); }
+  snapshots = [];
   selected = null; tlMode = false; tlPlaying = false;
   if (world) { scene.remove(world.group); disposeTree(world.group); }
   currentCfg = cfg;
@@ -1107,11 +1135,11 @@ function simRiskFromDepth(dm, u) {
   const share = dm * WORLD_PER_M / u.height;
   return share < RISK_SPLIT[0] ? 1 : share < RISK_SPLIT[1] ? 2 : 3;
 }
-function evaluateSim() {
-  const d = world.sim.d;
+function evaluateSim(depths, track = true) {
+  const d = depths || world.sim.d;
   const bRisk = buildings.map((b, i) => {
     const u = b.userData, dm = d[cellOf(u.x, u.z)];
-    if (simPeak[i] < dm) simPeak[i] = dm;
+    if (track && simPeak[i] < dm) simPeak[i] = dm;
     return simRiskFromDepth(dm, u);
   });
   return { bRisk, rFlooded: roadTiles.map(t => d[cellOf(t.x, t.z)] > SIM_WET) };
@@ -1185,8 +1213,7 @@ function stepSimMode(dt) {
   if (moved) updateTimelineText();
 }
 
-function updateFlooding() {
-  const ev = simMode ? evaluateSim() : evaluate(waterLevel, world.wetMask);
+function paintEv(ev) {                                    // colour the buildings and roads for one flood state
   buildings.forEach((b, i) => {
     const r = ev.bRisk[i];
     b.userData.wallMat.color.setHex(r ? RISK_LEVELS[r].color : b.userData.baseColor);
@@ -1195,6 +1222,10 @@ function updateFlooding() {
     roadTiles.forEach((t, i) => world.roadMesh.setColorAt(i, ev.rFlooded[i] ? ROAD_FLOOD_OBJ : ROAD_OBJ));
     world.roadMesh.instanceColor.needsUpdate = true;
   }
+}
+function updateFlooding() {
+  const ev = simMode ? evaluateSim() : evaluate(waterLevel, world.wetMask);
+  paintEv(ev);
   if (!simMode) uploadWetTexture();
   updateFootprints();
 
@@ -1672,6 +1703,7 @@ function renderScenarioButtons() {
   reset.onclick = () => { if (simMode) { resetSim(); return; } manualMode(); targetLevel = 0; rainTarget = 0; stormTarget = 0; };
   box.appendChild(reset);
   fillStormMenu();
+  fillCompareMenus();
 }
 
 function renderLegend() {
@@ -1944,6 +1976,7 @@ function tipHtml(b) {
 }
 function updateTip() {
   const tip = $('tip');
+  if (cmp.on) { tip.style.display = 'none'; return; }
   if (!selected || !buildings.includes(selected)) { selected = null; tip.style.display = 'none'; return; }
   const p = new THREE.Vector3(selected.userData.x, selected.userData.topY + 0.1, selected.userData.z).project(camera);
   if (p.z > 1) { tip.style.display = 'none'; return; }
@@ -2403,6 +2436,193 @@ async function applySurface(kind) {
 $('surface').addEventListener('change', (e) => applySurface(e.target.value));
 $('trueSize').addEventListener('change', (e) => { trueSize = e.target.checked; if (currentCfg) showMap({ ...currentCfg }, worldToMetres(targetLevel)); });
 
+
+/* ======================================================================
+   COMPARE (wipe between two situations), SNAPSHOTS, SHARE LINK AND PICTURE
+   ====================================================================== */
+const cmp = { on: false, A: null, B: null, split: 0.5 };
+let snapshots = [], snapId = 0;
+
+function stateList() {                                     // everything you can put on the left or right
+  const list = [{ key: 'dry', name: 'Dry (no flood)', mode: 'level', levelM: tlBase() }];
+  scenarios.forEach((sc, i) => list.push({ key: 's' + i, name: sc.name + ' (' + sc.label + ')', mode: 'level', levelM: sc.levelM }));
+  snapshots.forEach(sn => list.push({ ...sn, key: 'p' + sn.id }));
+  return list;
+}
+function fillCompareMenus() {
+  const list = stateList();
+  for (const [id, fallback] of [['cmpA', 'dry'], ['cmpB', 's' + Math.min(1, scenarios.length - 1)]]) {
+    const sel = $(id), want = [...sel.options].some(o => o.value === sel.value) ? sel.value : fallback;
+    sel.innerHTML = list.map(st => '<option value="' + st.key + '">' + esc(st.name) + '</option>').join('');
+    sel.value = list.some(st => st.key === want) ? want : fallback;
+  }
+  readCompareChoice();
+}
+function readCompareChoice() {
+  const list = stateList();
+  cmp.A = list.find(st => st.key === $('cmpA').value) || list[0];
+  cmp.B = list.find(st => st.key === $('cmpB').value) || list[list.length - 1];
+  $('wipeA').textContent = 'A: ' + cmp.A.name; $('wipeB').textContent = 'B: ' + cmp.B.name;
+  if (cmp.on) updateCompareTable();
+}
+function summariseState(st) {
+  if (st.mode === 'sim') return summarise(evaluateSim(st.d, false));
+  const keep = flowMode;
+  if (st.flow != null) flowMode = st.flow;
+  const ev = evaluate(metresToWorld(st.levelM), new Uint8Array(N * N));
+  flowMode = keep;
+  return summarise(ev);
+}
+function updateCompareTable() {
+  const a = summariseState(cmp.A), b = summariseState(cmp.B);
+  const row = (label, x, y, fmt = (v) => v) => '<tr><td>' + label + '</td><td>' + fmt(x) + '</td><td>' + fmt(y) + '</td></tr>';
+  $('cmpTable').innerHTML = '<table><tr><th></th><th>A</th><th>B</th></tr>' +
+    row('Buildings flooded', a.flooded, b.flooded) + row('Severe', a.counts[3], b.counts[3]) +
+    row('Critical facilities', a.critical, b.critical) + row('People at risk', a.people, b.people, fmtPeople) +
+    row('Road tiles flooded', a.road, b.road) + '</table>';
+}
+
+// show one stored situation on the scene (used only while comparing; the live state is restored afterwards)
+function paintState(st) {
+  const keep = { wl: waterLevel, sm: simMode, fm: flowMode };
+  if (st.mode === 'level') {
+    simMode = false; if (st.flow != null) flowMode = st.flow;
+    waterLevel = metresToWorld(st.levelM);
+    world.water.visible = true; world.simWater.mesh.visible = false; world.water.position.y = waterLevel;
+    paintEv(evaluate(waterLevel, world.wetMask)); uploadWetTexture(); updateFootprints(true);
+  } else {
+    simMode = true;
+    const live = world.sim.d; world.sim.d = st.d;
+    syncSimVisual();
+    world.water.visible = false; world.simWater.mesh.visible = true;
+    paintEv(evaluateSim(st.d, false)); updateFootprints(true);
+    world.sim.d = live;
+  }
+  waterLevel = keep.wl; simMode = keep.sm; flowMode = keep.fm;
+}
+function renderCompare() {
+  const W = innerWidth, H = innerHeight, x = Math.round(cmp.split * W);
+  world.water.material.uniforms.uTime.value = clock.elapsedTime;
+  world.simWater.mesh.material.uniforms.uTime.value = clock.elapsedTime;
+  renderer.setScissorTest(true);
+  renderer.setViewport(0, 0, W, H);
+  renderer.setScissor(0, 0, x, H); paintState(cmp.A); renderer.render(scene, camera);
+  renderer.setScissor(x, 0, W - x, H); paintState(cmp.B); renderer.render(scene, camera);
+  renderer.setScissorTest(false);
+}
+function placeWipe() {
+  const x = cmp.split * innerWidth;
+  $('wipe').style.left = x + 'px';
+  $('wipeA').style.left = Math.max(10, x - 14 - $('wipeA').offsetWidth) + 'px';
+  $('wipeB').style.left = Math.min(innerWidth - $('wipeB').offsetWidth - 10, x + 14) + 'px';
+  $('cmpSplit').value = String(Math.round(cmp.split * 100));
+}
+function restoreLive() {
+  if (!world) return;
+  if (simMode) { syncSimVisual(); world.water.visible = false; world.simWater.mesh.visible = true; updateFlooding(); }
+  else { world.water.visible = true; world.simWater.mesh.visible = false; setWaterLevel(waterLevel); }
+  updateRoute();
+}
+function setCompare(on) {
+  if (on && !world) return;
+  cmp.on = on;
+  $('cmpOn').checked = on;
+  $('cmpBox').style.display = on ? 'block' : 'none';
+  for (const id of ['wipe', 'wipeA', 'wipeB']) $(id).style.display = on ? 'block' : 'none';
+  if (on) {
+    tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Play'; rainTarget = 0; stormTarget = 0; selected = null; $('tip').style.display = 'none';
+    fillCompareMenus(); updateCompareTable(); placeWipe();
+  } else { renderer.setScissorTest(false); restoreLive(); }
+}
+$('cmpOn').addEventListener('change', (e) => setCompare(e.target.checked));
+$('cmpA').addEventListener('change', readCompareChoice);
+$('cmpB').addEventListener('change', readCompareChoice);
+$('cmpSplit').addEventListener('input', (e) => { cmp.split = parseInt(e.target.value, 10) / 100; placeWipe(); });
+{
+  let dragging = false;
+  $('wipe').addEventListener('pointerdown', (e) => { dragging = true; $('wipe').setPointerCapture(e.pointerId); e.preventDefault(); });
+  $('wipe').addEventListener('pointermove', (e) => { if (dragging) { cmp.split = clamp(e.clientX / innerWidth, 0.03, 0.97); placeWipe(); } });
+  $('wipe').addEventListener('pointerup', () => { dragging = false; });
+  addEventListener('resize', () => { if (cmp.on) placeWipe(); });
+}
+
+$('snapBtn').onclick = () => {
+  if (!world) return;
+  const name = ($('snapName').value.trim() || (simMode ? 'Flow sim ' + clockText(tlT) : 'Water ' + worldToMetres(waterLevel).toFixed(1) + ' m')).slice(0, 40);
+  const snap = simMode ? { mode: 'sim', d: Float32Array.from(world.sim.d), t: world.sim.t } : { mode: 'level', levelM: worldToMetres(waterLevel), flow: flowMode };
+  snap.id = ++snapId; snap.name = name;
+  snapshots.push(snap); if (snapshots.length > 6) snapshots.shift();
+  $('snapName').value = '';
+  fillCompareMenus();
+  $('cmpB').value = 'p' + snap.id; readCompareChoice();
+  $('shareInfo').textContent = 'Saved "' + name + '". Switch on Compare to see it next to another situation.';
+};
+
+// ---- picture ----
+function savePicture() {
+  if (!world) return;
+  if (cmp.on) renderCompare(); else renderer.render(scene, camera);
+  const src = renderer.domElement, pr = src.width / innerWidth;
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(src, 0, 0);
+  const label = (text, x, y, align) => {
+    ctx.font = (13 * pr) + 'px system-ui, sans-serif';
+    const w = ctx.measureText(text).width + 16 * pr;
+    const left = align === 'right' ? x - w : x;
+    ctx.fillStyle = 'rgba(20,24,36,0.82)'; ctx.fillRect(left, y, w, 24 * pr);
+    ctx.fillStyle = '#fff'; ctx.fillText(text, left + 8 * pr, y + 17 * pr);
+  };
+  if (cmp.on) {
+    const x = cmp.split * c.width;
+    ctx.fillStyle = '#fff'; ctx.fillRect(x - pr, 0, 2 * pr, c.height);
+    label('A: ' + cmp.A.name, x - 8 * pr, 10 * pr, 'right'); label('B: ' + cmp.B.name, x + 8 * pr, 10 * pr, 'left');
+  }
+  const tmp = document.createElement('div'); tmp.innerHTML = (currentCfg.credits || '') + (surfaceCredit ? ' ' + surfaceCredit : '');
+  label(currentCfg.name + '. ' + tmp.textContent.trim() + ' Learning project, not a flood forecast.', 10 * pr, c.height - 34 * pr, 'left');
+  c.toBlob((blob) => {
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = 'flood-view.png'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, 'image/png');
+  if (cmp.on === false) restoreLive();
+}
+$('pngBtn').onclick = savePicture;
+
+// ---- share link ----
+function shareUrl() {
+  const u = new URL(location.href); u.search = ''; u.hash = '';
+  const p = u.searchParams;
+  if (currentCfg && currentCfg.kind === 'place') { p.set('lat', currentCfg.lat.toFixed(4)); p.set('lon', currentCfg.lon.toFixed(4)); p.set('km', String(currentCfg.widthKm)); }
+  if ($('surface').value !== 'colours') p.set('surface', $('surface').value);
+  if (night) p.set('night', '1');
+  if (cbMode) p.set('cb', '1');
+  if (simMode) p.set('sim', '1'); else if (!cmp.on && waterLevel > 0) p.set('lvl', worldToMetres(waterLevel).toFixed(1));
+  if (cmp.on && !String(cmp.A.key).startsWith('p') && !String(cmp.B.key).startsWith('p')) { p.set('A', cmp.A.key); p.set('B', cmp.B.key); p.set('split', String(Math.round(cmp.split * 100))); }
+  return u.toString();
+}
+$('shareBtn').onclick = async () => {
+  const url = shareUrl(), box = $('shareUrl'), info = $('shareInfo');
+  box.style.display = 'block'; box.value = url; box.select();
+  try { await navigator.clipboard.writeText(url); info.textContent = 'Link copied.'; }
+  catch (e) { info.textContent = 'Copy the link above. (Your browser did not allow automatic copying.)'; }
+  info.textContent += ' It reopens this place and view for anyone who can open this page. Saved snapshots are not included.';
+};
+function applyShareParams(p) {
+  if (p.get('night') === '1') { $('night').checked = true; $('night').dispatchEvent(new Event('change')); }
+  if (p.get('cb') === '1') { $('cb').checked = true; $('cb').dispatchEvent(new Event('change')); }
+  if (p.get('sim') === '1') { $('simOn').checked = true; $('simOn').dispatchEvent(new Event('change')); }
+  else if (p.has('lvl')) { const m = parseFloat(p.get('lvl')); if (isFinite(m)) { manualMode(); targetLevel = metresToWorld(clamp(m, MIN_ELEV_M, MAX_ELEV_M)); setWaterLevel(targetLevel); } }
+  if (p.has('A') && p.has('B')) {
+    fillCompareMenus();
+    const keys = stateList().map(st => st.key);
+    if (keys.includes(p.get('A'))) $('cmpA').value = p.get('A');
+    if (keys.includes(p.get('B'))) $('cmpB').value = p.get('B');
+    cmp.split = clamp((parseInt(p.get('split'), 10) || 50) / 100, 0.03, 0.97);
+    readCompareChoice(); setCompare(true);
+  }
+}
+
 // ---- flood model controls ----
 $('simOn').addEventListener('change', (e) => { simMode = e.target.checked; applySimMode(); });
 $('simQ').addEventListener('input', (e) => { simQ = parseFloat(e.target.value); $('simQText').innerHTML = simQ + ' m&sup3;/s'; resetSim(); });
@@ -2467,7 +2687,7 @@ function stepWeather(dt) {
 if (new URLSearchParams(location.search).get('debug') === '1') {       // used by automated tests
   window.floodApp = { get buildings() { return buildings; }, get roadTiles() { return roadTiles; }, get data() { return data; },
                       get cfg() { return currentCfg; }, pick: (x, y) => { const b = buildingAt(x, y); selected = b; updateRoute(); return b && b.userData.name; },
-                      get route() { return route; }, get tl() { return tl; }, seek, stepTimeline, get walking() { return walking; }, get footprintCount() { return world.footprints ? world.footprints.meta.length : 0; }, get sim() { return world.sim; }, get simSrc() { return simSrc; }, setSim: (on) => { $('simOn').checked = on; simMode = on; applySimMode(); }, get peak() { return simPeak; },
+                      get route() { return route; }, get tl() { return tl; }, seek, stepTimeline, get walking() { return walking; }, get cmp() { return cmp; }, get snapshots() { return snapshots; }, shareUrl, get footprintCount() { return world.footprints ? world.footprints.meta.length : 0; }, get sim() { return world.sim; }, get simSrc() { return simSrc; }, setSim: (on) => { $('simOn').checked = on; simMode = on; applySimMode(); }, get peak() { return simPeak; },
                       screenOf: (i) => { const u = buildings[i].userData; const v = new THREE.Vector3(u.x, u.ground + u.height / 2, u.z).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, metresToWorld, worldToMetres, getHeight };
 }
 
@@ -2476,16 +2696,17 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   if (!world) return;
   world.water.material.uniforms.uTime.value = clock.elapsedTime;
-  if (simMode) stepSimMode(dt); else if (!stepTimeline(dt)) stepWater();
+  if (!cmp.on) { if (simMode) stepSimMode(dt); else if (!stepTimeline(dt)) stepWater(); }
   stepWeather(dt);
   if (walking) updateWalk(dt); else { stepCamera(dt); controls.update(); }
   updateTip();
-  renderer.render(scene, camera);
+  if (cmp.on) renderCompare(); else renderer.render(scene, camera);
 });
 
 // start: either a place from the address (?lat=..&lon=..&km=..) or the sample map
 const params = new URLSearchParams(location.search);
 await goToSample();
+if (params.get('surface') === 'satellite' || params.get('surface') === 'street') $('surface').value = params.get('surface');
 if (params.has('lat') && params.has('lon')) {
   const lat = parseFloat(params.get('lat')), lon = parseFloat(params.get('lon'));
   const km = clamp(parseInt(params.get('km'), 10) || 5, 1, 20);
@@ -2498,6 +2719,7 @@ if (params.has('lat') && params.has('lon')) {
     await goToPlace(lat, lon, km);
   }
 }
+applyShareParams(params);
 </script>
 </body>
 </html>
