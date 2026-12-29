@@ -7,7 +7,7 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #cfe8ff;
                font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  #ui { position: fixed; top: 12px; left: 12px; width: 330px; max-height: calc(100vh - 24px);
+  #ui { position: fixed; top: 12px; left: 12px; width: 340px; max-height: calc(100vh - 24px);
         overflow-y: auto; box-sizing: border-box; padding: 12px 14px;
         background: rgba(255,255,255,0.93); border-radius: 10px; font-size: 13px; line-height: 1.4;
         box-shadow: 0 2px 12px rgba(0,0,0,0.25); }
@@ -16,6 +16,8 @@
   #ui button { font: inherit; padding: 4px 9px; margin: 0 4px 4px 0; border: 1px solid #98a;
                border-radius: 6px; background: #f4f6fb; cursor: pointer; }
   #ui button:hover { background: #e3e9f7; }
+  #ui button:disabled { opacity: 0.5; cursor: default; }
+  #ui input[type=text], #ui select { font: inherit; padding: 4px 6px; border: 1px solid #aab; border-radius: 6px; }
   #ui table { border-collapse: collapse; width: 100%; font-size: 12px; }
   #ui th, #ui td { padding: 3px 4px; text-align: center; border-bottom: 1px solid #e2e5ee; }
   #ui th:first-child, #ui td:first-child { text-align: left; }
@@ -23,7 +25,15 @@
   #ui li { margin-bottom: 3px; }
   .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 3px; vertical-align: -1px; }
   .muted { color: #667; }
+  .warn { color: #a45a00; }
+  .bad { color: #b00020; }
   .tag { font-size: 11px; background: #ffe3e3; color: #a11; border-radius: 4px; padding: 0 4px; }
+  #tip { position: fixed; display: none; pointer-events: none; z-index: 5; transform: translate(-50%, -100%);
+         background: rgba(20,24,36,0.92); color: #fff; padding: 7px 10px; border-radius: 8px; font-size: 12px;
+         line-height: 1.4; white-space: nowrap; box-shadow: 0 2px 10px rgba(0,0,0,0.35); }
+  #tip b { font-size: 13px; }
+  #tip::after { content: ''; position: absolute; left: 50%; bottom: -6px; margin-left: -6px;
+                border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(20,24,36,0.92); }
   #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
            padding: 24px; background: #fff; color: #222; font-size: 16px; z-index: 10; }
 </style>
@@ -38,17 +48,35 @@
 </head>
 <body>
 
+<div id="tip"></div>
+
 <div id="ui">
   <h1>Flood Risk Visualiser</h1>
 
-  <label>Water level: <b id="levelText">0.0 m</b> <span class="muted">above sea level</span></label>
+  <h2 style="margin-top:0">Place</h2>
+  <input id="coords" type="text" placeholder="latitude, longitude  (e.g. 13.0827, 80.2707)" style="width:100%;box-sizing:border-box">
+  <div style="margin:5px 0">
+    Area width
+    <select id="widthKm">
+      <option value="2">2 km</option><option value="5" selected>5 km</option>
+      <option value="10">10 km</option><option value="20">20 km</option>
+    </select>
+  </div>
+  <button id="loadPlace">Load place</button><button id="loadSample">Sample map</button>
+  <div id="placeStatus" class="muted">Loading the sample map...</div>
+
+  <h2>Water</h2>
+  <label>Water level: <b id="levelText">0.0 m</b> <span id="refText" class="muted"></span></label>
   <input id="level" type="range" min="0" max="2.7" step="0.01" value="0" style="width:100%">
   <label style="display:block;margin-top:4px">
     <input type="checkbox" id="flow" checked> Flow mode <span class="muted">(water must reach a place from the map edge)</span>
   </label>
+  <label style="display:block;margin-top:4px">Vertical exaggeration: <b id="exagText">15x</b></label>
+  <input id="exag" type="range" min="1" max="40" step="1" value="15" style="width:100%">
 
   <h2>Scenarios</h2>
   <div id="scenarios"></div>
+  <div id="scenarioNote" class="muted"></div>
 
   <h2>Current risk</h2>
   <div id="stats"></div>
@@ -63,8 +91,9 @@
   <h2>Report</h2>
   <button id="csvBtn">Download CSV</button><button id="reportBtn">Download report</button>
 
-  <p class="muted" style="margin:10px 0 0">Drag to orbit, scroll to zoom, right-drag to pan.
-    Sample data and rainfall figures are for learning, not real flood modelling.</p>
+  <p id="credits" class="muted" style="margin:10px 0 0"></p>
+  <p class="muted" style="margin:6px 0 0"><b>Click or tap a building</b> to see its name and risk. Drag to orbit, scroll to zoom, right-drag to pan.
+    Water levels and rainfall scenarios are assumptions, not a flood forecast.</p>
 </div>
 
 <script type="module">
@@ -72,35 +101,38 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 /* ======================================================================
-   1. SETTINGS  (edit these for your own map)
+   1. SETTINGS
    ====================================================================== */
-const HEIGHTMAP_URL = 'heightmap.png';
-const GRID = 64;                // the image is resampled to GRID x GRID points
+const SAMPLE_URL = 'heightmap.png';
+const SAMPLE_GRID = 64;
+const PLACE_GRID = 96;                 // grid points per side when a real place is loaded
+const MAX_BUILDING_SYMBOLS = 120;      // how many buildings from OpenStreetMap to show
 
-const AREA_WIDTH_M = 5000;      // how many metres wide the map is, west to east
-const MIN_ELEV_M   = 0;         // metres above sea level that black stands for
-const MAX_ELEV_M   = 90;        // metres above sea level that white stands for
-const EXAGGERATION = 15;        // 1 = true scale, bigger = taller hills
+// free, keyless data sources that browsers may call directly
+const TILE_URL = (z, x, y) => 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + z + '/' + x + '/' + y + '.png';
+const OVERPASS_URLS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
-const WORLD_PER_M = 10 / AREA_WIDTH_M * EXAGGERATION;     // the map is 10 units wide in the 3D scene
-const metresToWorld = (m) => (m - MIN_ELEV_M) * WORLD_PER_M;
-const worldToMetres = (y) => y / WORLD_PER_M + MIN_ELEV_M;
-
-// Made-up scenarios for learning. Real flood models use drainage, soil and catchment data.
-const SCENARIOS = [
-  { name: 'Light rain',    rain: '50 mm',  levelM: 25, storm: 0.4,  drops: 600  },
-  { name: 'Heavy rain',    rain: '150 mm', levelM: 50, storm: 0.75, drops: 1800 },
-  { name: 'Extreme storm', rain: '300 mm', levelM: 75, storm: 1.0,  drops: 3600 },
+// Made-up scenarios for the sample map (levels are absolute elevations in metres)
+const SAMPLE_SCENARIOS = [
+  { name: 'Light rain',    label: '50 mm, 25 m',  levelM: 25, storm: 0.4,  drops: 600  },
+  { name: 'Heavy rain',    label: '150 mm, 50 m', levelM: 50, storm: 0.75, drops: 1800 },
+  { name: 'Extreme storm', label: '300 mm, 75 m', levelM: 75, storm: 1.0,  drops: 3600 },
+];
+// For a real place the scenarios are assumed rises above the lowest ground (or sea level)
+const PLACE_SCENARIOS = [
+  { name: 'Light rain',    rise: 2,  storm: 0.4,  drops: 600  },
+  { name: 'Heavy rain',    rise: 5,  storm: 0.75, drops: 1800 },
+  { name: 'Extreme storm', rise: 10, storm: 1.0,  drops: 3600 },
 ];
 
 const BUILDING_TYPES = {
-  house:    { label: 'House',    size: 0.50, height: 0.50, color: 0xe8dcc8, critical: false },
-  shop:     { label: 'Shop',     size: 0.60, height: 0.55, color: 0xc9d6e8, critical: false },
-  school:   { label: 'School',   size: 0.90, height: 0.60, color: 0xf3e6a8, critical: true  },
-  hospital: { label: 'Hospital', size: 0.80, height: 0.80, color: 0xffffff, critical: true  },
+  house:    { label: 'House',    size: 0.50, height: 0.50, placeSize: 0.16, defaultHeightM: 7,  color: 0xe8dcc8, critical: false },
+  shop:     { label: 'Shop',     size: 0.60, height: 0.55, placeSize: 0.20, defaultHeightM: 6,  color: 0xc9d6e8, critical: false },
+  school:   { label: 'School',   size: 0.90, height: 0.60, placeSize: 0.28, defaultHeightM: 10, color: 0xf3e6a8, critical: true  },
+  hospital: { label: 'Hospital', size: 0.80, height: 0.80, placeSize: 0.30, defaultHeightM: 18, color: 0xffffff, critical: true  },
 };
 
-// [type, x, z] in scene units, the map spans -5..5 in both directions
+// [type, x, z] in scene units, the map spans -5..5 in both directions (sample map only)
 const BUILDING_SPOTS = [
   ['hospital',  0.3, -0.9],
   ['school',   -1.8,  2.2],
@@ -123,54 +155,43 @@ const RISK_LEVELS = [
 ];
 const RISK_SPLIT = [0.3, 0.7];
 const ROAD_COLOR = 0x333333, ROAD_FLOOD_COLOR = 0xff5a36;
+const BASE_Y = -0.35;
 
 /* ======================================================================
-   2. LOAD THE HEIGHTMAP
+   2. SMALL HELPERS
    ====================================================================== */
-async function loadHeightmap(url, size) {
-  const img = new Image();
-  img.src = url;
-  await img.decode();                                   // wait until the picture has loaded
-
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(img, 0, 0, size, size);                 // draw (and resize) onto a hidden canvas
-  const px = ctx.getImageData(0, 0, size, size).data;   // R,G,B,A for every pixel
-
-  const grid = [];
-  for (let r = 0; r < size; r++) {
-    const row = [];
-    for (let c = 0; c < size; c++) {
-      const brightness = px[(r * size + c) * 4] / 255;                 // 0 (black) to 1 (white)
-      row.push(MIN_ELEV_M + brightness * (MAX_ELEV_M - MIN_ELEV_M));   // elevation in metres
-    }
-    grid.push(row);
-  }
-  return grid;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const css = (hex) => '#' + hex.toString(16).padStart(6, '0');
+const chip = (hex) => '<span class="swatch" style="background:' + css(hex) + '"></span>';
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+function seededRandom(seed) {                                    // same numbers every time for the same seed
+  return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+                 t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 }
-
-let data;
-try {
-  data = await loadHeightmap(HEIGHTMAP_URL, GRID);
-} catch (err) {
+function showFatal(html) {
   const box = document.createElement('div');
   box.id = 'error';
-  box.innerHTML = '<div><b>Could not load ' + HEIGHTMAP_URL + '.</b><br><br>' +
-    'Open this page through a web server (VS Code Live Server or GitHub Pages) and keep ' +
-    HEIGHTMAP_URL + ' in the same folder as index.html.<br><br>' +
-    '<span style="color:#888;font-size:13px">' + err + '</span></div>';
+  box.innerHTML = '<div>' + html + '</div>';
   document.body.appendChild(box);
-  throw err;
 }
-const N = data.length;
-const elev = new Float32Array(N * N);                   // the same data as one flat list, for speed
-for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) elev[r * N + c] = data[r][c];
+
+/* ======================================================================
+   3. THE CURRENT MAP (these change whenever a map is loaded)
+   ====================================================================== */
+let AREA_WIDTH_M = 5000, MIN_ELEV_M = 0, MAX_ELEV_M = 90, EXAGGERATION = 15, WORLD_PER_M = 0.03;
+const metresToWorld = (m) => (m - MIN_ELEV_M) * WORLD_PER_M;       // scene units are not metres, so we convert
+const worldToMetres = (y) => y / WORLD_PER_M + MIN_ELEV_M;
+
+let data = [], elev = new Float32Array(1), N = 1;
+let buildings = [], roadTiles = [], scenarios = [], CRITICAL_TOTAL = 0;
+let currentCfg = null;
+let world = null;                      // everything that belongs to the current map
 
 // ground height (scene units) at any x, z, blending the four nearest points
 function getHeight(x, z) {
-  const gx = Math.min(N - 1, Math.max(0, (x + 5) / 10 * (N - 1)));
-  const gz = Math.min(N - 1, Math.max(0, (z + 5) / 10 * (N - 1)));
+  const gx = clamp((x + 5) / 10 * (N - 1), 0, N - 1);
+  const gz = clamp((z + 5) / 10 * (N - 1), 0, N - 1);
   const x0 = Math.floor(gx), z0 = Math.floor(gz);
   const x1 = Math.min(x0 + 1, N - 1), z1 = Math.min(z0 + 1, N - 1);
   const fx = gx - x0, fz = gz - z0;
@@ -178,16 +199,14 @@ function getHeight(x, z) {
   const bottom = data[z1][x0] + (data[z1][x1] - data[z1][x0]) * fx;
   return metresToWorld(top + (bottom - top) * fz);
 }
-
-// which grid cell is under this x, z
-function cellOf(x, z) {
-  const c = Math.min(N - 1, Math.max(0, Math.round((x + 5) / 10 * (N - 1))));
-  const r = Math.min(N - 1, Math.max(0, Math.round((z + 5) / 10 * (N - 1))));
+function cellOf(x, z) {                // which grid cell is under this x, z
+  const c = clamp(Math.round((x + 5) / 10 * (N - 1)), 0, N - 1);
+  const r = clamp(Math.round((z + 5) / 10 * (N - 1)), 0, N - 1);
   return r * N + c;
 }
 
 /* ======================================================================
-   3. SCENE, CAMERA, SKY, LIGHTS
+   4. SCENE, CAMERA, SKY, LIGHTS (these stay the same for every map)
    ====================================================================== */
 const scene = new THREE.Scene();
 
@@ -204,9 +223,8 @@ controls.target.set(0, 0.8, 0);
 controls.enableDamping = true;
 controls.minDistance = 4;
 controls.maxDistance = 30;
-controls.maxPolarAngle = Math.PI / 2 - 0.03;            // do not go under the ground
+controls.maxPolarAngle = Math.PI / 2 - 0.03;
 
-// sky: a big sphere seen from inside, blended from a horizon colour to a top colour
 const SKY_SUNNY = { top: new THREE.Color(0x3a8dde), bottom: new THREE.Color(0xcfe8ff) };
 const SKY_STORM = { top: new THREE.Color(0x353d49), bottom: new THREE.Color(0x8d99a6) };
 const sky = new THREE.Mesh(
@@ -242,14 +260,41 @@ const ambient = new THREE.AmbientLight(0xffffff, 0.4);
 scene.add(ambient);
 
 /* ======================================================================
-   4. TERRAIN (with colours and a skirt so it looks like a solid block)
+   5. RAIN (also the same for every map)
    ====================================================================== */
-const geometry = new THREE.PlaneGeometry(10, 10, N - 1, N - 1);
-geometry.rotateX(-Math.PI / 2);
+const MAX_DROPS = 4000, RAIN_TOP = 7;
+const dropX = new Float32Array(MAX_DROPS), dropY = new Float32Array(MAX_DROPS), dropZ = new Float32Array(MAX_DROPS);
+function resetDrop(i, anyHeight) {
+  dropX[i] = (Math.random() - 0.5) * 13;
+  dropZ[i] = (Math.random() - 0.5) * 13;
+  dropY[i] = anyHeight ? Math.random() * RAIN_TOP : RAIN_TOP;
+}
+for (let i = 0; i < MAX_DROPS; i++) resetDrop(i, true);
+const rainPos = new Float32Array(MAX_DROPS * 6);
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+rainGeo.setDrawRange(0, 0);
+const rain = new THREE.LineSegments(
+  rainGeo,
+  new THREE.LineBasicMaterial({ color: 0xb8d4ff, transparent: true, opacity: 0.55, depthWrite: false })
+);
+rain.frustumCulled = false;
+rain.visible = false;
+scene.add(rain);
 
-const points = geometry.attributes.position;
-for (let i = 0; i < points.count; i++) {
-  points.setY(i, metresToWorld(elev[i]));
+/* ======================================================================
+   6. BUILDING A MAP INTO THE SCENE
+   ====================================================================== */
+function disposeTree(root) {
+  root.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+    for (const m of mats) {
+      if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u.value && u.value.isTexture) u.value.dispose();
+      m.dispose();
+    }
+    if (o.isInstancedMesh) o.dispose();
+  });
 }
 
 const COLOR_STOPS = [[0, 0x3f8f4f], [0.35, 0x86a14b], [0.65, 0x8b6b43], [1, 0xb9b2a8]]
@@ -263,65 +308,46 @@ function terrainColor(t, out) {
   }
   return out.copy(COLOR_STOPS[COLOR_STOPS.length - 1][1]);
 }
-const colors = [];
-const tmpColor = new THREE.Color();
-for (let i = 0; i < points.count; i++) {
-  terrainColor((elev[i] - MIN_ELEV_M) / (MAX_ELEV_M - MIN_ELEV_M), tmpColor);
-  colors.push(tmpColor.r, tmpColor.g, tmpColor.b);
-}
-geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-geometry.computeVertexNormals();
 
-const terrain = new THREE.Mesh(
-  geometry,
-  new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true })
-);
-scene.add(terrain);
+function buildTerrain(group) {
+  const geometry = new THREE.PlaneGeometry(10, 10, N - 1, N - 1);
+  geometry.rotateX(-Math.PI / 2);
+  const pos = geometry.attributes.position;
+  for (let i = 0; i < pos.count; i++) pos.setY(i, metresToWorld(elev[i]));
 
-// skirt: four walls from the terrain edge down to a flat base, plus a bottom
-const BASE_Y = -0.35;
-const skirtMaterial = new THREE.MeshStandardMaterial({ color: 0x6b4f3a, flatShading: true, side: THREE.DoubleSide });
-function addSkirtWall(edge) {                       // edge = list of [row, col] along one side
-  const pos = [], idx = [];
-  edge.forEach(([r, c], k) => {
-    const x = -5 + c * 10 / (N - 1), z = -5 + r * 10 / (N - 1);
-    pos.push(x, metresToWorld(elev[r * N + c]), z,  x, BASE_Y, z);   // top point, bottom point
-    if (k > 0) { const a = (k - 1) * 2; idx.push(a, a + 1, a + 2,  a + 1, a + 3, a + 2); }
-  });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  scene.add(new THREE.Mesh(g, skirtMaterial));
-}
-const range = [...Array(N).keys()];
-addSkirtWall(range.map(c => [0, c]));
-addSkirtWall(range.map(c => [N - 1, c]));
-addSkirtWall(range.map(r => [r, 0]));
-addSkirtWall(range.map(r => [r, N - 1]));
-const bottom = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), skirtMaterial);
-bottom.rotation.x = -Math.PI / 2;
-bottom.position.y = BASE_Y;
-scene.add(bottom);
-
-/* ======================================================================
-   5. WATER (a shader: waves on the surface, and a mask so that only
-      flooded places show water)
-   ====================================================================== */
-const wetMask = new Uint8Array(N * N);              // 1 = this grid cell has water
-const wetData = new Uint8Array(N * N);              // the same thing, arranged for the GPU
-const wetTex = new THREE.DataTexture(wetData, N, N, THREE.RedFormat, THREE.UnsignedByteType);
-wetTex.magFilter = THREE.LinearFilter;
-wetTex.minFilter = THREE.LinearFilter;
-wetTex.unpackAlignment = 1;
-wetTex.needsUpdate = true;
-
-function uploadWetTexture() {
-  for (let j = 0; j < N; j++) {
-    const srcRow = (N - 1 - j) * N;                 // texture row 0 is the south edge, data row 0 the north
-    for (let i = 0; i < N; i++) wetData[j * N + i] = wetMask[srcRow + i] ? 255 : 0;
+  const colors = [], tmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    terrainColor((elev[i] - MIN_ELEV_M) / (MAX_ELEV_M - MIN_ELEV_M), tmp);
+    colors.push(tmp.r, tmp.g, tmp.b);
   }
-  wetTex.needsUpdate = true;
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  group.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true })));
+
+  // skirt: four walls from the terrain edge down to a flat base, plus a bottom
+  const skirtMaterial = new THREE.MeshStandardMaterial({ color: 0x6b4f3a, flatShading: true, side: THREE.DoubleSide });
+  const addWall = (edge) => {
+    const p = [], idx = [];
+    edge.forEach(([r, c], k) => {
+      const x = -5 + c * 10 / (N - 1), z = -5 + r * 10 / (N - 1);
+      p.push(x, metresToWorld(elev[r * N + c]), z,  x, BASE_Y, z);
+      if (k > 0) { const a = (k - 1) * 2; idx.push(a, a + 1, a + 2,  a + 1, a + 3, a + 2); }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    group.add(new THREE.Mesh(g, skirtMaterial));
+  };
+  const range = [...Array(N).keys()];
+  addWall(range.map(c => [0, c]));
+  addWall(range.map(c => [N - 1, c]));
+  addWall(range.map(r => [r, 0]));
+  addWall(range.map(r => [r, N - 1]));
+  const bottom = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), skirtMaterial);
+  bottom.rotation.x = -Math.PI / 2;
+  bottom.position.y = BASE_Y;
+  group.add(bottom);
 }
 
 const waterVertex = `
@@ -339,7 +365,7 @@ const waterVertex = `
   void main() {
     vUv = uv * ((uN - 1.0) / uN) + 0.5 / uN;      // line the mask up with the middle of each cell
     vec3 pos = position;
-    pos.z += wave(pos.xy, uTime);                 // local z is "up" once the plane is laid flat
+    pos.z += wave(pos.xy, uTime);
     vec4 world = modelMatrix * vec4(pos, 1.0);
     vWorldPos = world.xyz;
     gl_Position = projectionMatrix * viewMatrix * world;
@@ -366,7 +392,7 @@ const waterFragment = `
     float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
 
     vec3 color = uColor * diffuse + vec3(spec);
-    float shore = smoothstep(0.5, 0.8, wet);      // lighter foam right at the water's edge
+    float shore = smoothstep(0.5, 0.8, wet);
     color = mix(vec3(0.85, 0.94, 1.0), color, shore);
     float alpha = clamp(mix(0.5, 0.9, fresnel) + spec * 0.3, 0.0, 1.0);
 
@@ -375,103 +401,121 @@ const waterFragment = `
   }
 `;
 
-const water = new THREE.Mesh(
-  new THREE.PlaneGeometry(10, 10, 100, 100),
-  new THREE.ShaderMaterial({
-    vertexShader: waterVertex,
-    fragmentShader: waterFragment,
-    uniforms: {
-      uTime: { value: 0 },
-      uN: { value: N },
-      uWetMap: { value: wetTex },
-      uColor: { value: new THREE.Color(0x2288ff) },
-      uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
-    },
-    transparent: true,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  })
-);
-water.rotation.x = -Math.PI / 2;
-scene.add(water);
+function buildWater(group) {
+  const wetMask = new Uint8Array(N * N);              // 1 = this grid cell has water
+  const wetData = new Uint8Array(N * N);              // the same thing, arranged for the GPU
+  const wetTex = new THREE.DataTexture(wetData, N, N, THREE.RedFormat, THREE.UnsignedByteType);
+  wetTex.magFilter = THREE.LinearFilter;
+  wetTex.minFilter = THREE.LinearFilter;
+  wetTex.unpackAlignment = 1;
+  wetTex.needsUpdate = true;
 
-/* ======================================================================
-   6. BUILDINGS, ROAD AND TREES
-   ====================================================================== */
-const buildings = [];
-const typeCount = {}, typeTotal = {};
-for (const [t] of BUILDING_SPOTS) typeTotal[t] = (typeTotal[t] || 0) + 1;
+  const water = new THREE.Mesh(
+    new THREE.PlaneGeometry(10, 10, 100, 100),
+    new THREE.ShaderMaterial({
+      vertexShader: waterVertex,
+      fragmentShader: waterFragment,
+      uniforms: {
+        uTime: { value: 0 },
+        uN: { value: N },
+        uWetMap: { value: wetTex },
+        uColor: { value: new THREE.Color(0x2288ff) },
+        uSunDir: { value: new THREE.Vector3(5, 10, 2).normalize() },
+      },
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  water.rotation.x = -Math.PI / 2;
+  group.add(water);
+  return { water, wetMask, wetData, wetTex };
+}
 
-function createBuilding(typeKey, x, z) {
-  const T = BUILDING_TYPES[typeKey];
-  typeCount[typeKey] = (typeCount[typeKey] || 0) + 1;
-  const name = T.label + (typeTotal[typeKey] > 1 ? ' ' + typeCount[typeKey] : '');
+function createBuilding(spec, group) {
+  const T = BUILDING_TYPES[spec.type];
+  const size = spec.size ?? T.size;
+  const height = Math.max(0.08, spec.heightM != null ? spec.heightM * WORLD_PER_M : T.height);
+  const foundation = Math.max(0.1, size * 0.6);          // walls reach below the ground so slopes never show gaps
 
-  const group = new THREE.Group();
+  const g = new THREE.Group();
   const wallMat = new THREE.MeshStandardMaterial({ color: T.color });
-  const foundation = 0.3;                                // walls reach below the ground so slopes never show gaps
-  const walls = new THREE.Mesh(new THREE.BoxGeometry(T.size, T.height + foundation, T.size), wallMat);
-  walls.position.y = T.height / 2 - foundation / 2;
-  group.add(walls);
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(size, height + foundation, size), wallMat);
+  walls.position.y = height / 2 - foundation / 2;
+  g.add(walls);
 
   const part = (geo, color, px, py, pz, ry = 0) => {
     const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color }));
-    m.position.set(px, py, pz); m.rotation.y = ry; group.add(m);
+    m.position.set(px, py, pz); m.rotation.y = ry; g.add(m);
   };
-  let extra = 0.05;
-  if (typeKey === 'house') {                             // pitched roof
-    part(new THREE.ConeGeometry(T.size * 0.78, 0.28, 4), 0x9c4a3a, 0, T.height + 0.14, 0, Math.PI / 4);
-    extra = 0.28;
-  } else if (typeKey === 'shop') {                       // flat roof with a blue awning
-    part(new THREE.BoxGeometry(T.size * 1.1, 0.05, T.size * 1.1), 0x4a6fa5, 0, T.height + 0.025, 0);
-  } else if (typeKey === 'school') {                     // flat roof and a small tower
-    part(new THREE.BoxGeometry(T.size * 1.05, 0.05, T.size * 1.05), 0x8a8f99, 0, T.height + 0.025, 0);
-    part(new THREE.BoxGeometry(0.2, 0.28, 0.2), 0xd9a441, T.size * 0.25, T.height + 0.19, T.size * 0.25);
-    extra = 0.33;
-  } else if (typeKey === 'hospital') {                   // flat roof with a red cross
-    part(new THREE.BoxGeometry(T.size * 1.05, 0.05, T.size * 1.05), 0x8a8f99, 0, T.height + 0.025, 0);
-    part(new THREE.BoxGeometry(0.4, 0.04, 0.12), 0xd62828, 0, T.height + 0.07, 0);
-    part(new THREE.BoxGeometry(0.12, 0.04, 0.4), 0xd62828, 0, T.height + 0.07, 0);
+  let extra = size * 0.1;
+  if (spec.type === 'house') {                           // pitched roof
+    part(new THREE.ConeGeometry(size * 0.78, size * 0.56, 4), 0x9c4a3a, 0, height + size * 0.28, 0, Math.PI / 4);
+    extra = size * 0.56;
+  } else if (spec.type === 'shop') {                     // flat roof with a blue awning
+    part(new THREE.BoxGeometry(size * 1.1, size * 0.1, size * 1.1), 0x4a6fa5, 0, height + size * 0.05, 0);
+  } else if (spec.type === 'school') {                   // flat roof and a small tower
+    part(new THREE.BoxGeometry(size * 1.05, size * 0.1, size * 1.05), 0x8a8f99, 0, height + size * 0.05, 0);
+    part(new THREE.BoxGeometry(size * 0.4, size * 0.56, size * 0.4), 0xd9a441, size * 0.25, height + size * 0.38, size * 0.25);
+    extra = size * 0.66;
+  } else if (spec.type === 'hospital') {                 // flat roof with a red cross
+    part(new THREE.BoxGeometry(size * 1.05, size * 0.1, size * 1.05), 0x8a8f99, 0, height + size * 0.05, 0);
+    part(new THREE.BoxGeometry(size * 0.5, size * 0.08, size * 0.15), 0xd62828, 0, height + size * 0.14, 0);
+    part(new THREE.BoxGeometry(size * 0.15, size * 0.08, size * 0.5), 0xd62828, 0, height + size * 0.14, 0);
+    extra = size * 0.18;
   }
 
-  const ground = getHeight(x, z);
-  group.position.set(x, ground, z);
-  scene.add(group);
-  group.userData = { name, type: typeKey, label: T.label, critical: T.critical, height: T.height,
-                     topY: ground + T.height + extra, baseColor: T.color, wallMat, x, z, ground,
-                     floodsAtM: Infinity };
-  buildings.push(group);
+  const ground = getHeight(spec.x, spec.z);
+  g.position.set(spec.x, ground, spec.z);
+  group.add(g);
+  g.userData = { name: spec.name, type: spec.type, label: T.label, critical: T.critical, height,
+                 topY: ground + height + extra, baseColor: T.color, wallMat, x: spec.x, z: spec.z,
+                 ground, floodsAtM: Infinity };
+  return g;
 }
-for (const [t, x, z] of BUILDING_SPOTS) createBuilding(t, x, z);
-const CRITICAL_TOTAL = buildings.filter(b => b.userData.critical).length;
 
-// road: a chain of small tiles, each one checked for flooding on its own
-const roadTiles = [];
-{
-  const start = new THREE.Vector2(-4.5, -4.5), end = new THREE.Vector2(4.5, 4.5);
-  const len = start.distanceTo(end);
-  const angle = Math.atan2(end.y - start.y, end.x - start.x);
-  for (let d = 0; d < len; d += 0.3) {
-    const t = d / len;
-    const x = start.x + (end.x - start.x) * t, z = start.y + (end.y - start.y) * t;
-    const tile = new THREE.Mesh(
-      new THREE.BoxGeometry(0.4, 0.04, 0.35),
-      new THREE.MeshStandardMaterial({ color: ROAD_COLOR })
-    );
-    const ground = getHeight(x, z);
-    tile.position.set(x, ground + 0.03, z);
-    tile.rotation.y = -angle;
-    tile.userData = { x, z, ground };
-    scene.add(tile);
-    roadTiles.push(tile);
+const ROAD_OBJ = new THREE.Color(ROAD_COLOR), ROAD_FLOOD_OBJ = new THREE.Color(ROAD_FLOOD_COLOR);
+function buildRoads(group, polylines, roadWidth) {
+  let total = 0;
+  for (const pl of polylines) for (let i = 1; i < pl.length; i++) total += Math.hypot(pl[i][0] - pl[i - 1][0], pl[i][1] - pl[i - 1][1]);
+  const spacing = Math.max(0.3, total / 1500);           // at most about 1500 tiles
+  const tiles = [];
+  for (const pl of polylines) {
+    let carry = 0;
+    for (let i = 1; i < pl.length; i++) {
+      const [x0, z0] = pl[i - 1], [x1, z1] = pl[i];
+      const segLen = Math.hypot(x1 - x0, z1 - z0);
+      if (segLen < 1e-6) continue;
+      const angle = Math.atan2(z1 - z0, x1 - x0);
+      let d = carry;
+      while (d < segLen) {
+        const x = x0 + (x1 - x0) * d / segLen, z = z0 + (z1 - z0) * d / segLen;
+        if (Math.abs(x) <= 5 && Math.abs(z) <= 5) tiles.push({ x, z, angle, ground: getHeight(x, z) });
+        d += spacing;
+      }
+      carry = d - segLen;
+    }
   }
+  let mesh = null;
+  if (tiles.length) {
+    mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), new THREE.MeshStandardMaterial({ color: 0xffffff }), tiles.length);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    tiles.forEach((t, i) => {
+      q.setFromAxisAngle(up, -t.angle);
+      s.set(spacing * 1.35, 1, roadWidth);
+      p.set(t.x, t.ground + 0.03, t.z);
+      m.compose(p, q, s);
+      mesh.setMatrixAt(i, m);
+      mesh.setColorAt(i, ROAD_OBJ);
+    });
+    group.add(mesh);
+  }
+  return { tiles, mesh };
 }
 
-// trees: decoration only, placed with a seeded random generator so the map always looks the same
-{
-  let seed = 12345;
-  const rand = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
-                       t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+function buildTrees(group) {                              // decoration for the sample map only
+  const rand = seededRandom(12345);
   const trunkGeo = new THREE.CylinderGeometry(0.03, 0.04, 0.2, 6); trunkGeo.translate(0, 0.1, 0);
   const leafGeo = new THREE.ConeGeometry(0.16, 0.45, 7); leafGeo.translate(0, 0.425, 0);
   const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x6b4a2b }), 90);
@@ -481,8 +525,8 @@ const roadTiles = [];
   for (let tries = 0; tries < 2000 && placed < 90; tries++) {
     const x = (rand() - 0.5) * 9.4, z = (rand() - 0.5) * 9.4;
     const g = getHeight(x, z);
-    if (worldToMetres(g) > 70) continue;                                   // none on the bare high ground
-    if (Math.abs(x - z) / Math.SQRT2 < 0.45) continue;                     // keep clear of the road
+    if (worldToMetres(g) > 70) continue;
+    if (Math.abs(x - z) / Math.SQRT2 < 0.45) continue;
     if (buildings.some(b => Math.hypot(b.userData.x - x, b.userData.z - z) < 0.75)) continue;
     const s = 0.8 + rand() * 0.5;
     m4.makeScale(s, s, s).setPosition(x, g, z);
@@ -490,43 +534,56 @@ const roadTiles = [];
     placed++;
   }
   trunks.count = leaves.count = placed;
-  scene.add(trunks, leaves);
+  group.add(trunks, leaves);
 }
 
-// orange cones above the most vulnerable buildings
-const markers = [0, 1, 2].map(() => {
-  const m = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 8), new THREE.MeshStandardMaterial({ color: 0xffa500 }));
-  m.rotation.x = Math.PI;
-  m.visible = false;
-  scene.add(m);
-  return m;
-});
+function buildWorld(cfg) {
+  selected = null;
+  if (world) { scene.remove(world.group); disposeTree(world.group); }
+  currentCfg = cfg;
 
-/* ======================================================================
-   7. RAIN
-   ====================================================================== */
-const MAX_DROPS = 4000, RAIN_TOP = 7;
-const dropX = new Float32Array(MAX_DROPS), dropY = new Float32Array(MAX_DROPS), dropZ = new Float32Array(MAX_DROPS);
-function resetDrop(i, anyHeight) {
-  dropX[i] = (Math.random() - 0.5) * 13;
-  dropZ[i] = (Math.random() - 0.5) * 13;
-  dropY[i] = anyHeight ? Math.random() * RAIN_TOP : RAIN_TOP;
+  AREA_WIDTH_M = cfg.widthM; MIN_ELEV_M = cfg.minM; MAX_ELEV_M = cfg.maxM; EXAGGERATION = cfg.exaggeration;
+  WORLD_PER_M = 10 / AREA_WIDTH_M * EXAGGERATION;
+  data = cfg.data; N = data.length;
+  elev = new Float32Array(N * N);
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) elev[r * N + c] = data[r][c];
+
+  const group = new THREE.Group();
+  scene.add(group);
+  buildTerrain(group);
+  const w = buildWater(group);
+
+  buildings = cfg.buildingSpecs.map(spec => createBuilding(spec, group));
+  CRITICAL_TOTAL = buildings.filter(b => b.userData.critical).length;
+  const roads = buildRoads(group, cfg.roads, cfg.roadWidth);
+  roadTiles = roads.tiles;
+  if (cfg.trees) buildTrees(group);
+
+  const markers = [0, 1, 2].map(() => {                   // orange cones above the most vulnerable buildings
+    const m = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.3, 8), new THREE.MeshStandardMaterial({ color: 0xffa500 }));
+    m.rotation.x = Math.PI;
+    m.visible = false;
+    group.add(m);
+    return m;
+  });
+
+  world = { group, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
+            roadMesh: roads.mesh, markers, name: cfg.name };
+  scenarios = cfg.scenarios;
+
+  const slider = $('level');
+  slider.max = metresToWorld(MAX_ELEV_M);
+  slider.step = slider.max / 200;
+  $('exag').value = String(Math.round(EXAGGERATION));
+  $('exagText').textContent = Math.round(EXAGGERATION) + 'x';
+  $('credits').innerHTML = cfg.credits || '';
+  $('scenarioNote').textContent = cfg.scenarioNote || '';
+  renderScenarioButtons();
+  refreshAnalysis();
 }
-for (let i = 0; i < MAX_DROPS; i++) resetDrop(i, true);
-const rainPos = new Float32Array(MAX_DROPS * 6);        // each drop is a short line: 2 points x 3 numbers
-const rainGeo = new THREE.BufferGeometry();
-rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
-rainGeo.setDrawRange(0, 0);
-const rain = new THREE.LineSegments(
-  rainGeo,
-  new THREE.LineBasicMaterial({ color: 0xb8d4ff, transparent: true, opacity: 0.55, depthWrite: false })
-);
-rain.frustumCulled = false;
-rain.visible = false;
-scene.add(rain);
 
 /* ======================================================================
-   8. FLOOD LOGIC
+   7. FLOOD LOGIC
    ====================================================================== */
 let flowMode = true;
 let waterLevel = 0;            // scene units
@@ -569,7 +626,7 @@ function evaluate(level, wet) {
   computeWet(worldToMetres(level), flowMode, wet);
   return {
     bRisk: buildings.map(b => riskOf(b, level, wet)),
-    rFlooded: roadTiles.map(t => isFlooded(t.userData.x, t.userData.z, t.userData.ground, level, wet)),
+    rFlooded: roadTiles.map(t => isFlooded(t.x, t.z, t.ground, level, wet)),
   };
 }
 
@@ -580,35 +637,44 @@ function summarise(ev) {
   return { counts, flooded: counts[1] + counts[2] + counts[3], critical, road: ev.rFlooded.filter(Boolean).length };
 }
 
-const css = (hex) => '#' + hex.toString(16).padStart(6, '0');
-const chip = (hex) => '<span class="swatch" style="background:' + css(hex) + '"></span>';
+function uploadWetTexture() {
+  const { wetMask, wetData, wetTex } = world;
+  for (let j = 0; j < N; j++) {
+    const srcRow = (N - 1 - j) * N;                 // texture row 0 is the south edge, data row 0 the north
+    for (let i = 0; i < N; i++) wetData[j * N + i] = wetMask[srcRow + i] ? 255 : 0;
+  }
+  wetTex.needsUpdate = true;
+}
 
 function updateFlooding() {
-  const ev = evaluate(waterLevel, wetMask);
+  const ev = evaluate(waterLevel, world.wetMask);
   buildings.forEach((b, i) => {
     const r = ev.bRisk[i];
     b.userData.wallMat.color.setHex(r ? RISK_LEVELS[r].color : b.userData.baseColor);
   });
-  roadTiles.forEach((t, i) => t.material.color.setHex(ev.rFlooded[i] ? ROAD_FLOOD_COLOR : ROAD_COLOR));
+  if (world.roadMesh) {
+    roadTiles.forEach((t, i) => world.roadMesh.setColorAt(i, ev.rFlooded[i] ? ROAD_FLOOD_OBJ : ROAD_OBJ));
+    world.roadMesh.instanceColor.needsUpdate = true;
+  }
   uploadWetTexture();
 
   const s = summarise(ev);
-  document.getElementById('stats').innerHTML =
+  $('stats').innerHTML =
     '<div>Buildings flooded: <b>' + s.flooded + ' / ' + buildings.length + '</b></div>' +
     '<div>' + [1, 2, 3].map(k => chip(RISK_LEVELS[k].color) + RISK_LEVELS[k].name + ' <b>' + s.counts[k] + '</b>').join(' &nbsp; ') + '</div>' +
     '<div>Critical facilities flooded: <b>' + s.critical + ' / ' + CRITICAL_TOTAL + '</b></div>' +
     '<div>Road tiles flooded: <b>' + s.road + ' / ' + roadTiles.length + '</b></div>';
 }
 
-const slider = document.getElementById('level');
-slider.max = metresToWorld(MAX_ELEV_M);
-slider.step = slider.max / 200;
-
 function setWaterLevel(h) {
   waterLevel = h;
-  water.position.y = h;
-  slider.value = h;
-  document.getElementById('levelText').textContent = worldToMetres(h).toFixed(1) + ' m';
+  world.water.position.y = h;
+  $('level').value = h;
+  const m = worldToMetres(h);
+  $('levelText').textContent = m.toFixed(1) + ' m';
+  $('refText').textContent = currentCfg && currentCfg.refLevelM != null
+    ? '(' + (m >= currentCfg.refLevelM ? '+' : '') + (m - currentCfg.refLevelM).toFixed(1) + ' m above ' + currentCfg.refName + ')'
+    : 'above sea level';
   updateFlooding();
 }
 
@@ -622,7 +688,8 @@ function stepWater() {
 function computeThresholds() {
   const tmp = new Uint8Array(N * N);
   buildings.forEach(b => { b.userData.floodsAtM = Infinity; });
-  for (let m = MIN_ELEV_M; m <= MAX_ELEV_M + 0.5; m += 0.5) {
+  const step = currentCfg.scanStepM ?? Math.max(0.05, (MAX_ELEV_M - MIN_ELEV_M) / 200);
+  for (let m = MIN_ELEV_M; m <= MAX_ELEV_M + step; m += step) {
     computeWet(m, flowMode, tmp);
     const level = metresToWorld(m);
     for (const b of buildings) {
@@ -635,41 +702,291 @@ function computeThresholds() {
 function refreshAnalysis() {
   computeThresholds();
 
-  // scenario comparison table
   const tmp = new Uint8Array(N * N);
+  const evs = scenarios.map(sc => evaluate(metresToWorld(sc.levelM), tmp));
   let rows = '';
-  for (const sc of SCENARIOS) {
-    const s = summarise(evaluate(metresToWorld(sc.levelM), tmp));
-    rows += '<tr><td>' + sc.name + '<br><span class="muted">' + sc.rain + ', ' + sc.levelM + ' m</span></td>' +
+  scenarios.forEach((sc, i) => {
+    const s = summarise(evs[i]);
+    rows += '<tr><td>' + esc(sc.name) + '<br><span class="muted">' + esc(sc.label) + '</span></td>' +
       '<td>' + s.flooded + '/' + buildings.length + '</td><td>' + s.counts[3] + '</td>' +
       '<td>' + s.critical + '/' + CRITICAL_TOTAL + '</td><td>' + s.road + '/' + roadTiles.length + '</td></tr>';
-  }
-  document.getElementById('compare').innerHTML =
+  });
+  $('compare').innerHTML =
     '<table><tr><th>Scenario</th><th>Flooded</th><th>Severe</th><th>Critical</th><th>Road</th></tr>' + rows + '</table>';
 
-  // most vulnerable list + cones
-  const ranked = [...buildings].sort((a, b) => a.userData.floodsAtM - b.userData.floodsAtM);
+  const ranked = buildings.map((b, i) => ({ b, i })).sort((p, q) => p.b.userData.floodsAtM - q.b.userData.floodsAtM);
   let html = '<ol>';
-  for (const b of ranked.slice(0, 5)) {
+  for (const { b, i } of ranked.slice(0, 5)) {
     const u = b.userData;
-    const first = SCENARIOS.find(sc => u.floodsAtM <= sc.levelM);
-    html += '<li><b>' + u.name + '</b> ' + (u.critical ? '<span class="tag">critical</span> ' : '') +
+    const first = scenarios.findIndex((sc, k) => evs[k].bRisk[i] > 0);
+    html += '<li><b>' + esc(u.name) + '</b> ' + (u.critical ? '<span class="tag">critical</span> ' : '') +
       '<br><span class="muted">' + (u.floodsAtM === Infinity ? 'does not flood on this map'
-        : 'floods at ' + u.floodsAtM.toFixed(1) + ' m' + (first ? ', first in ' + first.name : ', above all scenarios')) +
+        : 'floods at ' + u.floodsAtM.toFixed(1) + ' m' + (first >= 0 ? ', first in ' + esc(scenarios[first].name) : ', above all scenarios')) +
       '</span></li>';
   }
-  document.getElementById('vulnerable').innerHTML = html + '</ol>';
-  markers.forEach((m, i) => {
-    const b = ranked[i];
-    m.visible = b.userData.floodsAtM !== Infinity;
-    if (m.visible) m.position.set(b.userData.x, b.userData.topY + 0.3, b.userData.z);
+  $('vulnerable').innerHTML = buildings.length ? html + '</ol>' : '<span class="muted">No buildings on this map.</span>';
+  world.markers.forEach((m, i) => {
+    const r = ranked[i];
+    m.visible = !!r && r.b.userData.floodsAtM !== Infinity;
+    if (m.visible) m.position.set(r.b.userData.x, r.b.userData.topY + 0.3, r.b.userData.z);
   });
 
   updateFlooding();
 }
 
 /* ======================================================================
-   9. EXPORT (CSV and a report you can print to PDF)
+   8. THE SAMPLE MAP
+   ====================================================================== */
+async function loadHeightmap(url, size, minM, maxM) {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, size, size);
+  const px = ctx.getImageData(0, 0, size, size).data;
+  const grid = [];
+  for (let r = 0; r < size; r++) {
+    const row = [];
+    for (let c = 0; c < size; c++) row.push(minM + px[(r * size + c) * 4] / 255 * (maxM - minM));
+    grid.push(row);
+  }
+  return grid;
+}
+
+async function sampleConfig() {
+  const grid = await loadHeightmap(SAMPLE_URL, SAMPLE_GRID, 0, 90);
+  const total = {}, count = {};
+  for (const [t] of BUILDING_SPOTS) total[t] = (total[t] || 0) + 1;
+  const specs = BUILDING_SPOTS.map(([type, x, z]) => {
+    count[type] = (count[type] || 0) + 1;
+    return { type, x, z, name: BUILDING_TYPES[type].label + (total[type] > 1 ? ' ' + count[type] : '') };
+  });
+  return {
+    kind: 'sample', name: 'Sample map', widthM: 5000, minM: 0, maxM: 90, exaggeration: 15, data: grid,
+    buildingSpecs: specs, roads: [[[-4.5, -4.5], [4.5, 4.5]]], roadWidth: 0.35, trees: true,
+    scenarios: SAMPLE_SCENARIOS.map(s => ({ ...s })), refLevelM: null, scanStepM: 0.5,
+    scenarioNote: 'Sample scenarios are made up for learning.', credits: '',
+  };
+}
+
+/* ======================================================================
+   9. REAL PLACES: terrain tiles and OpenStreetMap
+   ====================================================================== */
+const R_EARTH = 6378137;
+const C_EARTH = 2 * Math.PI * R_EARTH;
+const mercX = (lon) => R_EARTH * lon * Math.PI / 180;
+const mercY = (lat) => R_EARTH * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+const invLon = (mx) => mx / R_EARTH * 180 / Math.PI;
+const invLat = (my) => (2 * Math.atan(Math.exp(my / R_EARTH)) - Math.PI / 2) * 180 / Math.PI;
+
+// a square area around a point, and how to convert latitude/longitude into scene units (-5..5)
+function makeFrame(lat0, lon0, widthM) {
+  const cx = mercX(lon0), cy = mercY(lat0);
+  const wm = widthM / Math.cos(lat0 * Math.PI / 180);          // width in web-mercator metres
+  return {
+    lat0, lon0, widthM, cx, cy, wm,
+    toScene(lat, lon) { return [(mercX(lon) - cx) / wm * 10, -(mercY(lat) - cy) / wm * 10]; },
+    bbox() { const h = wm / 2; return { south: invLat(cy - h), north: invLat(cy + h), west: invLon(cx - h), east: invLon(cx + h) }; },
+  };
+}
+
+function loadTileImage(z, x, y) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';                    // needed so the canvas can read the pixels
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('could not load terrain tile ' + z + '/' + x + '/' + y));
+    img.src = TILE_URL(z, x, y);
+  });
+}
+
+// Terrarium tiles store elevation in the colour of each pixel: (red * 256 + green + blue / 256) - 32768 metres
+async function fetchTerrainGrid(frame, n) {
+  const half = frame.wm / 2;
+  const toPx = (mx, my, z) => [(mx + C_EARTH / 2) / C_EARTH * 256 * 2 ** z, (C_EARTH / 2 - my) / C_EARTH * 256 * 2 ** z];
+  let z = clamp(Math.ceil(Math.log2(n * 1.5 * C_EARTH / (256 * frame.wm))), 0, 14);   // about 1.5 source pixels per grid step
+  let range;
+  for (;;) {
+    const [x0, y0] = toPx(frame.cx - half, frame.cy + half, z), [x1, y1] = toPx(frame.cx + half, frame.cy - half, z);
+    range = { tx0: Math.floor(x0 / 256), tx1: Math.floor(x1 / 256), ty0: Math.floor(y0 / 256), ty1: Math.floor(y1 / 256) };
+    if ((range.tx1 - range.tx0 + 1) * (range.ty1 - range.ty0 + 1) <= 16 || z === 0) break;
+    z--;
+  }
+  const { tx0, tx1, ty0, ty1 } = range;
+  const tilesX = tx1 - tx0 + 1, tilesY = ty1 - ty0 + 1;
+
+  const jobs = [];
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) jobs.push(loadTileImage(z, tx, ty).then(img => ({ img, tx, ty })));
+  const tiles = await Promise.all(jobs);
+
+  const W = tilesX * 256, H = tilesY * 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = false;
+  for (const t of tiles) ctx.drawImage(t.img, (t.tx - tx0) * 256, (t.ty - ty0) * 256);
+  const px = ctx.getImageData(0, 0, W, H).data;
+  const mosaic = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) mosaic[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+
+  const at = (cx, cy) => mosaic[clamp(cy, 0, H - 1) * W + clamp(cx, 0, W - 1)];
+  const grid = [];
+  for (let r = 0; r < n; r++) {
+    const row = [];
+    for (let c = 0; c < n; c++) {
+      const mx = frame.cx + (c / (n - 1) - 0.5) * frame.wm;
+      const my = frame.cy + (0.5 - r / (n - 1)) * frame.wm;              // row 0 is the north edge
+      const [gx, gy] = toPx(mx, my, z);
+      const u = gx - tx0 * 256 - 0.5, v = gy - ty0 * 256 - 0.5;           // pixel centres are at +0.5
+      const ix = Math.floor(u), iy = Math.floor(v), fx = u - ix, fy = v - iy;
+      const top = at(ix, iy) * (1 - fx) + at(ix + 1, iy) * fx;
+      const bot = at(ix, iy + 1) * (1 - fx) + at(ix + 1, iy + 1) * fx;
+      row.push(Math.max(-5, top * (1 - fy) + bot * fy));                  // the sea floor is flattened to -5 m
+    }
+    grid.push(row);
+  }
+  return { grid, zoom: z, tiles: tiles.length };
+}
+
+async function fetchWithTimeout(url, options, ms) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(url, { ...options, signal: ctl.signal }); }
+  finally { clearTimeout(timer); }
+}
+
+async function fetchOsm(frame) {
+  const b = frame.bbox();
+  const query =
+    '[out:json][timeout:25][bbox:' + [b.south, b.west, b.north, b.east].map(v => v.toFixed(6)).join(',') + '];\n' +
+    'nwr["amenity"~"^(hospital|clinic|school|college|university|kindergarten)$"];\nout tags center 250;\n' +
+    'way["building"];\nout tags center 800;\n' +
+    'way["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"];\nout tags geom 500;';
+  let lastErr = new Error('no server answered');
+  for (const url of OVERPASS_URLS) {
+    try {
+      const res = await fetchWithTimeout(url, { method: 'POST', body: 'data=' + encodeURIComponent(query) }, 35000);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const json = await res.json();
+      return json.elements || [];
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+function classify(tags) {
+  const am = tags.amenity, bd = tags.building;
+  if (am === 'hospital' || am === 'clinic' || bd === 'hospital') return 'hospital';
+  if (['school', 'college', 'university', 'kindergarten'].includes(am) || ['school', 'kindergarten', 'university', 'college'].includes(bd)) return 'school';
+  if (tags.shop || ['retail', 'commercial', 'supermarket', 'kiosk'].includes(bd)) return 'shop';
+  return 'house';
+}
+function heightMetres(tags, type) {
+  const h = parseFloat(tags.height);
+  if (h > 0) return clamp(h, 3, 100);
+  const levels = parseFloat(tags['building:levels']);
+  if (levels > 0) return clamp(levels * 3.2 + 1, 3, 100);
+  return BUILDING_TYPES[type].defaultHeightM;
+}
+
+function parseOsm(elements, frame) {
+  const crit = [], plain = [], roads = [], seen = new Set();
+  for (const el of elements) {
+    const tags = el.tags || {};
+    if (el.type === 'way' && tags.highway && Array.isArray(el.geometry)) {
+      roads.push(el.geometry.map(p => frame.toScene(p.lat, p.lon)));
+      continue;
+    }
+    const c = el.type === 'node' ? { lat: el.lat, lon: el.lon } : el.center;
+    if (!c || typeof c.lat !== 'number' || typeof c.lon !== 'number') continue;
+    const key = el.type + el.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const [x, z] = frame.toScene(c.lat, c.lon);
+    if (Math.abs(x) > 4.85 || Math.abs(z) > 4.85) continue;
+    const type = classify(tags);
+    const item = { type, x, z, tags, heightM: heightMetres(tags, type), size: BUILDING_TYPES[type].placeSize,
+                   name: typeof tags.name === 'string' && tags.name.trim() ? tags.name.trim().slice(0, 40) : '' };
+    (BUILDING_TYPES[type].critical ? crit : plain).push(item);
+  }
+
+  const chosen = [];
+  const tooClose = (it, d) => chosen.some(o => Math.hypot(o.x - it.x, o.z - it.z) < d);
+  for (const it of crit) if (chosen.length < 40 && !tooClose(it, 0.15)) chosen.push(it);   // schools and hospitals first
+  const rand = seededRandom(7);
+  for (let i = plain.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [plain[i], plain[j]] = [plain[j], plain[i]]; }
+  for (const it of plain) {
+    if (chosen.length >= MAX_BUILDING_SYMBOLS) break;
+    if (!tooClose(it, 0.2)) chosen.push(it);
+  }
+
+  const counts = {};
+  const specs = chosen.map(it => {
+    counts[it.type] = (counts[it.type] || 0) + 1;
+    return { type: it.type, x: it.x, z: it.z, size: it.size, heightM: it.heightM,
+             name: it.name || BUILDING_TYPES[it.type].label + ' ' + counts[it.type] };
+  });
+  return { specs, roads };
+}
+
+function parseCoordinates(text) {
+  const m = String(text).match(/(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+  if (!(Math.abs(lat) <= 80) || !(Math.abs(lon) <= 180)) return null;
+  return { lat, lon };
+}
+
+function placeScenarios(baseM, maxM) {
+  return PLACE_SCENARIOS.map(s => {
+    const levelM = Math.min(baseM + s.rise, maxM);
+    return { name: s.name, storm: s.storm, drops: s.drops, levelM, label: '+' + s.rise + ' m rise' };
+  });
+}
+
+async function loadPlace(lat, lon, widthKm, setStatus) {
+  const frame = makeFrame(lat, lon, widthKm * 1000);
+  setStatus('Fetching terrain tiles and OpenStreetMap data...', '');
+  const [terrain, osm] = await Promise.allSettled([fetchTerrainGrid(frame, PLACE_GRID), fetchOsm(frame)]);
+  if (terrain.status !== 'fulfilled') throw new Error('Terrain data could not be loaded (' + terrain.reason.message + ')');
+
+  const grid = terrain.value.grid;
+  let lo = Infinity, hi = -Infinity;
+  for (const row of grid) for (const v of row) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const minM = Math.floor(lo), maxM = Math.max(Math.ceil(hi), minM + 5);
+
+  // choose a vertical stretch so the land is readable, without making buildings absurdly tall
+  const unitsPerM = 10 / frame.widthM;
+  const exaggeration = clamp(2.7 / ((maxM - minM) * unitsPerM), 1, Math.max(1, Math.min(20, 0.05 / unitsPerM)));
+
+  let specs = [], roads = [], osmNote = '';
+  if (osm.status === 'fulfilled') {
+    const parsed = parseOsm(osm.value, frame);
+    specs = parsed.specs; roads = parsed.roads;
+    if (!specs.length) osmNote = 'No buildings found in OpenStreetMap for this area.';
+  } else {
+    osmNote = 'Buildings and roads could not be loaded (' + osm.reason.message + '). Showing terrain only. Try again in a minute.';
+  }
+
+  const baseM = Math.max(lo, 0);                         // sea level if the area reaches it, otherwise the lowest ground
+  const cfg = {
+    kind: 'place', name: 'Place ' + lat.toFixed(4) + ', ' + lon.toFixed(4) + ' (' + widthKm + ' km wide)',
+    lat, lon, widthKm, widthM: frame.widthM, minM, maxM, exaggeration, data: grid,
+    buildingSpecs: specs, roads, roadWidth: 0.12, trees: false,
+    scenarios: placeScenarios(baseM, maxM), refLevelM: baseM, refName: lo < 0 ? 'sea level' : 'the lowest ground',
+    scenarioNote: 'Scenarios here are assumed water-level rises, not calculated from rainfall.',
+    credits: 'Elevation: Terrain Tiles on AWS Open Data (<a href="https://registry.opendata.aws/terrain-tiles" target="_blank" rel="noopener">registry.opendata.aws/terrain-tiles</a>). ' +
+             'Buildings and roads: &copy; OpenStreetMap contributors.',
+  };
+  const summary = 'Loaded ' + widthKm + ' km area. Elevation ' + lo.toFixed(0) + ' to ' + hi.toFixed(0) + ' m, ' +
+    specs.length + ' buildings, ' + roads.length + ' road segments.';
+  return { cfg, summary, osmNote };
+}
+
+/* ======================================================================
+   10. REPORT EXPORT (CSV and a report you can print to PDF)
    ====================================================================== */
 function download(filename, text, mime) {
   const url = URL.createObjectURL(new Blob([text], { type: mime }));
@@ -678,11 +995,11 @@ function download(filename, text, mime) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+const safeText = (s) => /^[=+\-@\t\r]/.test(String(s)) ? "'" + s : String(s);    // stops spreadsheets running names as formulas
 const csvCell = (v) => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-const esc = (s) => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
 function scenarioEvaluations() {
-  return SCENARIOS.map(sc => evaluate(metresToWorld(sc.levelM), new Uint8Array(N * N)));
+  return scenarios.map(sc => evaluate(metresToWorld(sc.levelM), new Uint8Array(N * N)));
 }
 
 function buildCsv() {
@@ -691,12 +1008,12 @@ function buildCsv() {
   const nowM = worldToMetres(waterLevel).toFixed(1);
   const rows = [[
     'Building', 'Type', 'Critical', 'Ground elevation (m)', 'Floods at water level (m)',
-    ...SCENARIOS.map(sc => sc.name + ' (' + sc.levelM + ' m) risk'), 'Current water level ' + nowM + ' m risk',
+    ...scenarios.map(sc => sc.name + ' (' + sc.levelM.toFixed(1) + ' m) risk'), 'Current water level ' + nowM + ' m risk',
   ]];
   buildings.forEach((b, i) => {
     const u = b.userData;
     rows.push([
-      u.name, u.label, u.critical ? 'yes' : 'no', worldToMetres(u.ground).toFixed(1),
+      safeText(u.name), u.label, u.critical ? 'yes' : 'no', worldToMetres(u.ground).toFixed(1),
       u.floodsAtM === Infinity ? 'never' : u.floodsAtM.toFixed(1),
       ...evs.map(ev => RISK_LEVELS[ev.bRisk[i]].name), RISK_LEVELS[now.bRisk[i]].name,
     ]);
@@ -712,14 +1029,14 @@ function buildReport() {
   const now = summarise(nowEv);
   const nowM = worldToMetres(waterLevel).toFixed(1);
 
-  const scenRows = SCENARIOS.map((sc, i) => {
+  const scenRows = scenarios.map((sc, i) => {
     const s = summarise(evs[i]);
-    return '<tr><td>' + esc(sc.name) + '</td><td>' + esc(sc.rain) + '</td><td>' + sc.levelM + ' m</td><td>' +
+    return '<tr><td>' + esc(sc.name) + '</td><td>' + esc(sc.label) + '</td><td>' + sc.levelM.toFixed(1) + ' m</td><td>' +
       s.flooded + ' / ' + buildings.length + '</td><td>' + s.counts[3] + '</td><td>' + s.critical + ' / ' + CRITICAL_TOTAL +
       '</td><td>' + s.road + ' / ' + roadTiles.length + '</td></tr>';
   }).join('');
 
-  const ranked = [...buildings].map((b, i) => ({ b, i })).sort((p, q) => p.b.userData.floodsAtM - q.b.userData.floodsAtM);
+  const ranked = buildings.map((b, i) => ({ b, i })).sort((p, q) => p.b.userData.floodsAtM - q.b.userData.floodsAtM);
   const bRows = ranked.map(({ b, i }) => {
     const u = b.userData;
     return '<tr><td>' + esc(u.name) + (u.critical ? ' (critical)' : '') + '</td><td>' + worldToMetres(u.ground).toFixed(1) +
@@ -727,65 +1044,161 @@ function buildReport() {
       evs.map(ev => '<td>' + RISK_LEVELS[ev.bRisk[i]].name + '</td>').join('') + '</tr>';
   }).join('');
 
+  const place = currentCfg.kind === 'place'
+    ? '<p>Area: <b>' + esc(currentCfg.name) + '</b>. Elevation data: Terrain Tiles on AWS Open Data. Buildings and roads: &copy; OpenStreetMap contributors.</p>'
+    : '<p>Area: <b>sample map</b> (generated terrain).</p>';
+
   return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Flood risk report</title><style>' +
     'body{font-family:system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#222;line-height:1.45}' +
     'table{border-collapse:collapse;width:100%;margin:8px 0 18px;font-size:14px}th,td{border:1px solid #ccd;padding:5px 8px;text-align:left}' +
     'th{background:#eef1f8}img{max-width:100%;border:1px solid #ccd;border-radius:6px}.note{background:#fff7e0;padding:10px 12px;border-radius:6px}' +
     '@media print{.note{border:1px solid #999}}</style></' + 'head><body>' +
-    '<h1>Flood risk report</h1><p>Generated ' + esc(new Date().toLocaleString()) + '. Flow mode: <b>' + (flowMode ? 'on' : 'off') + '</b>.</p>' +
+    '<h1>Flood risk report</h1><p>Generated ' + esc(new Date().toLocaleString()) + '. Flow mode: <b>' + (flowMode ? 'on' : 'off') + '</b>.</p>' + place +
     '<h2>View at ' + nowM + ' m water level</h2><img src="' + shot + '" alt="3D view of the flooded area">' +
     '<p>At this level <b>' + now.flooded + ' of ' + buildings.length + '</b> buildings are flooded (' + now.counts[3] + ' severe), ' +
     '<b>' + now.critical + ' of ' + CRITICAL_TOTAL + '</b> critical facilities are affected and <b>' + now.road + ' of ' + roadTiles.length +
     '</b> road tiles are under water.</p>' +
-    '<h2>Scenario comparison</h2><table><tr><th>Scenario</th><th>Rainfall</th><th>Water level</th><th>Buildings flooded</th>' +
+    '<h2>Scenario comparison</h2><table><tr><th>Scenario</th><th>Assumption</th><th>Water level</th><th>Buildings flooded</th>' +
     '<th>Severe</th><th>Critical facilities</th><th>Road tiles</th></tr>' + scenRows + '</table>' +
     '<h2>Buildings, most vulnerable first</h2><table><tr><th>Building</th><th>Ground</th><th>Floods at</th>' +
-    SCENARIOS.map(sc => '<th>' + esc(sc.name) + '</th>').join('') + '</tr>' + bRows + '</table>' +
+    scenarios.map(sc => '<th>' + esc(sc.name) + '</th>').join('') + '</tr>' + bRows + '</table>' +
     '<h2>How risk is rated</h2><p>A building is flooded when water reaches the ground at its centre. Risk is the share of its height under water: ' +
     'minor under 30 %, serious 30 to 70 %, severe 70 % or more.</p>' +
-    '<div class="note"><b>Limitations.</b> This is a learning project. The terrain is sample data, the rainfall-to-water-level figures are invented, ' +
-    'water does not flow over time, and drainage, soil and buildings are not modelled. Do not use it for real decisions.</div>' +
+    '<div class="note"><b>Limitations.</b> This is a learning project. Scenario water levels are assumptions, not forecasts. ' +
+    'Water does not flow over time, and drainage, soil, embankments and buildings are not modelled. Elevation data is coarse, ' +
+    'and OpenStreetMap coverage varies by place. Do not use it for real decisions.</div>' +
     '</' + 'body></' + 'html>';   // split on purpose: Live Server inserts its own script at the first closing body tag it finds, even inside a string
 }
 
 /* ======================================================================
-   10. BUTTONS AND CONTROLS
+   11. BUTTONS AND CONTROLS
    ====================================================================== */
-const scenarioBox = document.getElementById('scenarios');
-for (const sc of SCENARIOS) {
-  const btn = document.createElement('button');
-  btn.textContent = sc.name;
-  btn.onclick = () => {
-    targetLevel = metresToWorld(sc.levelM);
-    rainTarget = sc.drops;
-    stormTarget = sc.storm;
-  };
-  scenarioBox.appendChild(btn);
+function renderScenarioButtons() {
+  const box = $('scenarios');
+  box.innerHTML = '';
+  for (const sc of scenarios) {
+    const btn = document.createElement('button');
+    btn.textContent = sc.name;
+    btn.onclick = () => { targetLevel = metresToWorld(sc.levelM); rainTarget = sc.drops; stormTarget = sc.storm; };
+    box.appendChild(btn);
+  }
+  const reset = document.createElement('button');
+  reset.textContent = 'Reset';
+  reset.onclick = () => { targetLevel = 0; rainTarget = 0; stormTarget = 0; };
+  box.appendChild(reset);
 }
-const resetBtn = document.createElement('button');
-resetBtn.textContent = 'Reset';
-resetBtn.onclick = () => { targetLevel = 0; rainTarget = 0; stormTarget = 0; };
-scenarioBox.appendChild(resetBtn);
 
-slider.addEventListener('input', (e) => {
+$('level').addEventListener('input', (e) => {
   targetLevel = parseFloat(e.target.value);             // dragging the slider takes over from a scenario
   rainTarget = 0; stormTarget = 0;
   setWaterLevel(targetLevel);
 });
-document.getElementById('flow').addEventListener('change', (e) => {
-  flowMode = e.target.checked;
-  refreshAnalysis();
-});
-document.getElementById('csvBtn').onclick = () => download('flood-risk.csv', buildCsv(), 'text/csv');
-document.getElementById('reportBtn').onclick = () => download('flood-risk-report.html', buildReport(), 'text/html');
+$('flow').addEventListener('change', (e) => { flowMode = e.target.checked; refreshAnalysis(); });
+$('csvBtn').onclick = () => download('flood-risk.csv', buildCsv(), 'text/csv');
+$('reportBtn').onclick = () => download('flood-risk-report.html', buildReport(), 'text/html');
 
-document.getElementById('legend').textContent =
-  'Risk = share of the building height under water: minor under 30 %, serious 30 to 70 %, severe 70 % or more.';
+// switching map or changing the stretch rebuilds the scene but keeps the water level in metres
+function showMap(cfg, keepLevelM) {
+  buildWorld(cfg);
+  const level = keepLevelM == null ? 0 : metresToWorld(clamp(keepLevelM, MIN_ELEV_M, MAX_ELEV_M));
+  targetLevel = level;
+  setWaterLevel(level);
+}
+$('exag').addEventListener('input', (e) => {
+  if (!currentCfg) return;
+  const keep = worldToMetres(targetLevel);
+  showMap({ ...currentCfg, exaggeration: parseFloat(e.target.value) }, keep);
+});
+
+const placeStatus = $('placeStatus');
+function setStatus(text, cls) { placeStatus.className = cls || 'muted'; placeStatus.textContent = text; }
+let loading = false;
+
+async function goToSample() {
+  if (loading) return;
+  loading = true;
+  try {
+    showMap(await sampleConfig(), null);
+    setStatus('Showing the sample map.', 'muted');
+    history.replaceState(null, '', location.pathname);
+  } catch (err) {
+    showFatal('<b>Could not load ' + SAMPLE_URL + '.</b><br><br>Open this page through a web server (VS Code Live Server or GitHub Pages) ' +
+              'and keep ' + SAMPLE_URL + ' in the same folder as index.html.<br><br><span style="color:#888;font-size:13px">' + esc(err) + '</span>');
+    throw err;
+  } finally { loading = false; }
+}
+
+async function goToPlace(lat, lon, widthKm) {
+  if (loading) return;
+  loading = true;
+  $('loadPlace').disabled = true; $('loadSample').disabled = true;
+  try {
+    const { cfg, summary, osmNote } = await loadPlace(lat, lon, widthKm, setStatus);
+    showMap(cfg, null);
+    setStatus(summary + (osmNote ? ' ' + osmNote : ''), osmNote ? 'warn' : 'muted');
+    history.replaceState(null, '', '?lat=' + lat + '&lon=' + lon + '&km=' + widthKm);
+  } catch (err) {
+    setStatus('Could not load that place: ' + err.message + '. The previous map is still shown.', 'bad');
+  } finally {
+    loading = false;
+    $('loadPlace').disabled = false; $('loadSample').disabled = false;
+  }
+}
+
+$('loadPlace').onclick = () => {
+  const c = parseCoordinates($('coords').value);
+  if (!c) { setStatus('Enter coordinates as "latitude, longitude", for example 13.0827, 80.2707 (latitude within 80 degrees).', 'bad'); return; }
+  goToPlace(c.lat, c.lon, parseInt($('widthKm').value, 10));
+};
+$('coords').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loadPlace').click(); });
+$('loadSample').onclick = goToSample;
+
+$('legend').textContent = 'Risk = share of the building height under water: minor under 30 %, serious 30 to 70 %, severe 70 % or more.';
+
+// click or tap a building to see its name; a drag (orbiting) does not count as a click
+const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
+let selected = null, downAt = null;
+function buildingAt(clientX, clientY) {
+  if (!world) return null;
+  pointer.set(clientX / innerWidth * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObjects(buildings, true)[0];
+  if (!hit) return null;
+  let o = hit.object;
+  while (o && !buildings.includes(o)) o = o.parent;
+  return o;
+}
+function tipHtml(b) {
+  const u = b.userData, r = riskOf(b, waterLevel, world.wetMask);
+  const when = u.floodsAtM === Infinity ? 'never floods on this map' : 'floods at ' + u.floodsAtM.toFixed(1) + ' m';
+  return '<b>' + esc(u.name) + '</b>' + (u.critical ? ' <span class="tag">critical</span>' : '') +
+    '<br>' + esc(u.label) + ', ground ' + worldToMetres(u.ground).toFixed(1) + ' m' +
+    '<br>' + when + '<br>Now: <b>' + (r ? chip(RISK_LEVELS[r].color) + RISK_LEVELS[r].name : 'Safe') + '</b>';
+}
+function updateTip() {
+  const tip = $('tip');
+  if (!selected || !buildings.includes(selected)) { selected = null; tip.style.display = 'none'; return; }
+  const p = new THREE.Vector3(selected.userData.x, selected.userData.topY + 0.1, selected.userData.z).project(camera);
+  if (p.z > 1) { tip.style.display = 'none'; return; }
+  tip.innerHTML = tipHtml(selected);
+  tip.style.display = 'block';
+  tip.style.left = ((p.x + 1) / 2 * innerWidth) + 'px';
+  tip.style.top = ((1 - p.y) / 2 * innerHeight - 6) + 'px';
+}
+renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  const b = buildingAt(e.clientX, e.clientY);
+  selected = b === selected ? null : b;
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse' && e.buttons === 0) renderer.domElement.style.cursor = buildingAt(e.clientX, e.clientY) ? 'pointer' : '';
+});
 
 // keep the 3D view clear of the control panel on wide screens by sliding the picture to the right
 function updateLayout() {
   camera.aspect = innerWidth / innerHeight;
-  if (innerWidth > 900) camera.setViewOffset(innerWidth, innerHeight, -165, 0, innerWidth, innerHeight);
+  if (innerWidth > 900) camera.setViewOffset(innerWidth, innerHeight, -175, 0, innerWidth, innerHeight);
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
@@ -794,7 +1207,7 @@ updateLayout();
 addEventListener('resize', updateLayout);
 
 /* ======================================================================
-   11. ANIMATION LOOP
+   12. ANIMATION LOOP
    ====================================================================== */
 function stepWeather(dt) {
   storm += (stormTarget - storm) * Math.min(1, dt * 1.5);
@@ -811,25 +1224,43 @@ function stepWeather(dt) {
     dropY[i] -= 10 * dt;
     if (dropY[i] < getHeight(dropX[i], dropZ[i])) resetDrop(i, false);   // raindrops stop at the ground
     const k = i * 6;
-    rainPos[k] = dropX[i];        rainPos[k + 1] = dropY[i];         rainPos[k + 2] = dropZ[i];
-    rainPos[k + 3] = dropX[i] + 0.03; rainPos[k + 4] = dropY[i] + 0.35; rainPos[k + 5] = dropZ[i];
+    rainPos[k] = dropX[i];            rainPos[k + 1] = dropY[i];          rainPos[k + 2] = dropZ[i];
+    rainPos[k + 3] = dropX[i] + 0.03; rainPos[k + 4] = dropY[i] + 0.35;   rainPos[k + 5] = dropZ[i];
   }
   rainGeo.attributes.position.needsUpdate = true;
   rainGeo.setDrawRange(0, n * 2);
 }
 
-refreshAnalysis();
-setWaterLevel(0);
+if (new URLSearchParams(location.search).get('debug') === '1') {       // used by automated tests
+  window.floodApp = { get buildings() { return buildings; }, get roadTiles() { return roadTiles; }, get data() { return data; },
+                      get cfg() { return currentCfg; }, pick: (x, y) => { const b = buildingAt(x, y); selected = b; return b && b.userData.name; },
+                      screenOf: (i) => { const u = buildings[i].userData; const v = new THREE.Vector3(u.x, u.ground + u.height / 2, u.z).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, metresToWorld, worldToMetres, getHeight };
+}
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
-  water.material.uniforms.uTime.value = clock.elapsedTime;
+  if (!world) return;
+  world.water.material.uniforms.uTime.value = clock.elapsedTime;
   stepWater();
   stepWeather(dt);
   controls.update();
+  updateTip();
   renderer.render(scene, camera);
 });
+
+// start: either a place from the address (?lat=..&lon=..&km=..) or the sample map
+const params = new URLSearchParams(location.search);
+await goToSample();
+if (params.has('lat') && params.has('lon')) {
+  const lat = parseFloat(params.get('lat')), lon = parseFloat(params.get('lon'));
+  const km = [2, 5, 10, 20].includes(parseInt(params.get('km'), 10)) ? parseInt(params.get('km'), 10) : 5;
+  if (Math.abs(lat) <= 80 && Math.abs(lon) <= 180) {
+    $('coords').value = lat + ', ' + lon;
+    $('widthKm').value = String(km);
+    await goToPlace(lat, lon, km);
+  }
+}
 </script>
 </body>
 </html>
