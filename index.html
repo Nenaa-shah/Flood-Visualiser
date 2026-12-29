@@ -34,6 +34,12 @@
   #tip b { font-size: 13px; }
   #tip::after { content: ''; position: absolute; left: 50%; bottom: -6px; margin-left: -6px;
                 border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(20,24,36,0.92); }
+  #graph { display: block; width: 312px; height: 95px; background: #f6f8fc; border-radius: 6px; margin: 4px 0; }
+  #clock { font-weight: 600; margin-top: 4px; }
+  #walkHud { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: none; z-index: 6;
+             background: rgba(20,24,36,0.88); color: #fff; padding: 8px 14px; border-radius: 10px; font-size: 13px; text-align: center; }
+  #walkHud.danger { background: rgba(160,20,30,0.92); }
+  #walkHud button { margin-left: 8px; }
   #error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
            padding: 24px; background: #fff; color: #222; font-size: 16px; z-index: 10; }
 </style>
@@ -49,6 +55,7 @@
 <body>
 
 <div id="tip"></div>
+<div id="walkHud"></div>
 
 <div id="ui">
   <h1>Flood Risk Visualiser</h1>
@@ -70,7 +77,7 @@
   <h2>View</h2>
   <label style="display:block"><input type="checkbox" id="night"> Night</label>
   <label style="display:block;margin:3px 0"><input type="checkbox" id="cb"> Colour-blind-safe colours</label>
-  <div style="margin-top:4px"><button data-cam="top">Top view</button><button data-cam="street">Street level</button><button data-cam="reset">Reset view</button></div>
+  <div style="margin-top:4px"><button data-cam="top">Top view</button><button data-cam="street">Street level</button><button data-cam="reset">Reset view</button><button id="walkBtn">Walk mode</button></div>
 
   <h2>Water</h2>
   <label>Water level: <b id="levelText">0.0 m</b> <span id="refText" class="muted"></span></label>
@@ -80,6 +87,26 @@
   </label>
   <label style="display:block;margin-top:4px">Vertical exaggeration: <b id="exagText">15x</b></label>
   <input id="exag" type="range" min="1" max="40" step="1" value="15" style="width:100%">
+
+  <h2>Storm timeline</h2>
+  <select id="tlStorm" style="max-width:100%"></select>
+  <div style="margin-top:4px">
+    <button id="tlPlay">&#9654; Play</button>
+    <select id="tlSpeed"><option value="1">Slow</option><option value="2" selected>Normal</option><option value="5">Fast</option></select>
+  </div>
+  <div id="clock">Press Play</div>
+  <canvas id="graph" width="624" height="190"></canvas>
+  <input id="tlSlider" type="range" min="0" max="48" step="0.1" value="0" style="width:100%">
+  <div id="tlInfo" class="muted"></div>
+
+  <h2>Real rainfall</h2>
+  <select id="rainSrc">
+    <option value="forecast">Forecast: wettest 2 days of the next week</option>
+    <option value="past">A past storm (pick a date)</option>
+  </select>
+  <input id="rainDate" type="date" style="display:none;margin-top:4px">
+  <div style="margin-top:4px"><button id="rainBtn">Fetch rainfall</button></div>
+  <div id="rainStatus" class="muted">Needs a real place: search a city above first.</div>
 
   <h2>Scenarios</h2>
   <div id="scenarios"></div>
@@ -99,7 +126,7 @@
   <button id="csvBtn">Download CSV</button><button id="reportBtn">Download report</button>
 
   <p id="credits" class="muted" style="margin:10px 0 0"></p>
-  <p class="muted" style="margin:6px 0 0"><b>Click or tap a building</b> to see its name and risk. Drag to orbit, scroll to zoom, right-drag to pan.
+  <p class="muted" style="margin:6px 0 0"><b>Click or tap a building</b> for its name, risk, people and evacuation route. Drag to orbit, scroll to zoom, right-drag to pan.
     Water levels and rainfall scenarios are assumptions, not a flood forecast.</p>
 </div>
 
@@ -117,26 +144,30 @@ const MAX_BUILDING_SYMBOLS = 120;      // how many buildings from OpenStreetMap 
 
 // free, keyless data sources that browsers may call directly
 const TILE_URL = (z, x, y) => 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + z + '/' + x + '/' + y + '.png';
+const RAIN_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
+const RAIN_ARCHIVE_URL = 'https://archive-api.open-meteo.com/v1/archive';
+// storm timeline model (all assumptions): water rises by REAL_G metres per mm of rain and drains away at TL_DRAIN per hour
+const TL_HOURS = 48, TL_STEP = 0.25, REAL_G = 0.05, TL_DRAIN = 0.06;
 const OVERPASS_URLS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
 // Made-up scenarios for the sample map (levels are absolute elevations in metres)
 const SAMPLE_SCENARIOS = [
-  { name: 'Light rain',    label: '50 mm, 25 m',  levelM: 25, storm: 0.4,  drops: 600  },
-  { name: 'Heavy rain',    label: '150 mm, 50 m', levelM: 50, storm: 0.75, drops: 1800 },
-  { name: 'Extreme storm', label: '300 mm, 75 m', levelM: 75, storm: 1.0,  drops: 3600 },
+  { name: 'Light rain',    label: '50 mm, 25 m',  levelM: 25, mm: 50,  storm: 0.4,  drops: 600  },
+  { name: 'Heavy rain',    label: '150 mm, 50 m', levelM: 50, mm: 150, storm: 0.75, drops: 1800 },
+  { name: 'Extreme storm', label: '300 mm, 75 m', levelM: 75, mm: 300, storm: 1.0,  drops: 3600 },
 ];
 // For a real place the scenarios are assumed rises above the lowest ground (or sea level)
 const PLACE_SCENARIOS = [
-  { name: 'Light rain',    rise: 2,  storm: 0.4,  drops: 600  },
-  { name: 'Heavy rain',    rise: 5,  storm: 0.75, drops: 1800 },
-  { name: 'Extreme storm', rise: 10, storm: 1.0,  drops: 3600 },
+  { name: 'Light rain',    rise: 2,  mm: 60,  storm: 0.4,  drops: 600  },
+  { name: 'Heavy rain',    rise: 5,  mm: 150, storm: 0.75, drops: 1800 },
+  { name: 'Extreme storm', rise: 10, mm: 300, storm: 1.0,  drops: 3600 },
 ];
 
 const BUILDING_TYPES = {
-  house:    { label: 'House',    size: 0.50, height: 0.50, placeSize: 0.16, defaultHeightM: 7,  color: 0xe8dcc8, critical: false },
-  shop:     { label: 'Shop',     size: 0.60, height: 0.55, placeSize: 0.20, defaultHeightM: 6,  color: 0xc9d6e8, critical: false },
-  school:   { label: 'School',   size: 0.90, height: 0.60, placeSize: 0.28, defaultHeightM: 10, color: 0xf3e6a8, critical: true  },
-  hospital: { label: 'Hospital', size: 0.80, height: 0.80, placeSize: 0.30, defaultHeightM: 18, color: 0xffffff, critical: true  },
+  house:    { label: 'House',    size: 0.50, height: 0.50, placeSize: 0.16, defaultHeightM: 7,  color: 0xe8dcc8, critical: false, residents: 4 },
+  shop:     { label: 'Shop',     size: 0.60, height: 0.55, placeSize: 0.20, defaultHeightM: 6,  color: 0xc9d6e8, critical: false, residents: 5 },
+  school:   { label: 'School',   size: 0.90, height: 0.60, placeSize: 0.28, defaultHeightM: 10, color: 0xf3e6a8, critical: true,  residents: 200 },
+  hospital: { label: 'Hospital', size: 0.80, height: 0.80, placeSize: 0.30, defaultHeightM: 18, color: 0xffffff, critical: true,  residents: 250 },
 };
 
 // [type, x, z] in scene units, the map spans -5..5 in both directions (sample map only)
@@ -197,7 +228,7 @@ const worldToMetres = (y) => y / WORLD_PER_M + MIN_ELEV_M;
 
 let data = [], elev = new Float32Array(1), N = 1;
 let buildings = [], roadTiles = [], scenarios = [], CRITICAL_TOTAL = 0;
-let currentCfg = null;
+let currentCfg = null, TOTAL_PEOPLE = 0, tlMode = false, tlPlaying = false;
 let world = null;                      // everything that belongs to the current map
 
 // ground height (scene units) at any x, z, blending the four nearest points
@@ -509,7 +540,8 @@ function createBuilding(spec, group) {
   group.add(g);
   g.userData = { name: spec.name, type: spec.type, label: T.label, critical: T.critical, height,
                  topY: ground + height + extra, baseColor: T.color, wallMat, x: spec.x, z: spec.z,
-                 ground, floodsAtM: Infinity, windows: lit };
+                 ground, floodsAtM: Infinity, windows: lit,
+                 people: (spec.people ?? T.residents) * (spec.weight ?? 1), weight: spec.weight ?? 1 };
   return g;
 }
 
@@ -530,12 +562,29 @@ function buildRoads(group, polylines, roadWidth) {
       let d = carry;
       while (d < segLen) {
         const x = x0 + (x1 - x0) * d / segLen, z = z0 + (z1 - z0) * d / segLen;
-        if (Math.abs(x) <= 5 && Math.abs(z) <= 5) tiles.push({ x, z, angle, ground: getHeight(x, z) });
+        if (Math.abs(x) <= 5 && Math.abs(z) <= 5) tiles.push({ x, z, angle, ground: getHeight(x, z), floodsAtM: Infinity });
         d += spacing;
       }
       carry = d - segLen;
     }
   }
+  // connect neighbouring road tiles so we can search for evacuation routes
+  const cell = spacing * 1.6, bucket = new Map();
+  tiles.forEach((t, i) => {
+    t.i = i; t.adj = []; t.safe = false;
+    t.exit = Math.max(Math.abs(t.x), Math.abs(t.z)) >= 4.3;          // leaves the map
+    const key = Math.floor(t.x / cell) + ',' + Math.floor(t.z / cell);
+    if (!bucket.has(key)) bucket.set(key, []);
+    bucket.get(key).push(i);
+  });
+  tiles.forEach((t, i) => {
+    const cx = Math.floor(t.x / cell), cz = Math.floor(t.z / cell);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      for (const j of bucket.get((cx + dx) + ',' + (cz + dz)) || []) {
+        if (j > i && Math.hypot(tiles[j].x - t.x, tiles[j].z - t.z) <= cell) { t.adj.push(j); tiles[j].adj.push(i); }
+      }
+    }
+  });
   let mesh = null;
   if (tiles.length) {
     mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.04, 1), new THREE.MeshStandardMaterial({ color: 0xffffff }), tiles.length);
@@ -578,7 +627,7 @@ function buildTrees(group) {                              // decoration for the 
 }
 
 function buildWorld(cfg) {
-  selected = null;
+  selected = null; tlMode = false; tlPlaying = false;
   if (world) { scene.remove(world.group); disposeTree(world.group); }
   currentCfg = cfg;
 
@@ -607,8 +656,13 @@ function buildWorld(cfg) {
     return m;
   });
 
+  const routeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0x19d36b }), roadTiles.length + 80);
+  routeMesh.count = 0; routeMesh.frustumCulled = false; routeMesh.renderOrder = 5;
+  group.add(routeMesh);
+  TOTAL_PEOPLE = buildings.reduce((a, b) => a + b.userData.people, 0);
+
   world = { group, water: w.water, wetMask: w.wetMask, wetData: w.wetData, wetTex: w.wetTex,
-            roadMesh: roads.mesh, markers, name: cfg.name };
+            roadMesh: roads.mesh, markers, name: cfg.name, routeMesh };
   scenarios = cfg.scenarios;
   world.group.traverse(o => { if (o.isInstancedMesh && o.material === WINDOW_MATERIAL) o.visible = night; });
 
@@ -621,6 +675,7 @@ function buildWorld(cfg) {
   $('scenarioNote').textContent = cfg.scenarioNote || '';
   renderScenarioButtons();
   refreshAnalysis();
+  setTimeline(Math.min(1, scenarios.length - 1));
 }
 
 /* ======================================================================
@@ -673,10 +728,18 @@ function evaluate(level, wet) {
 
 function summarise(ev) {
   const counts = [0, 0, 0, 0];
-  let critical = 0;
-  ev.bRisk.forEach((r, i) => { counts[r]++; if (r > 0 && buildings[i].userData.critical) critical++; });
-  return { counts, flooded: counts[1] + counts[2] + counts[3], critical, road: ev.rFlooded.filter(Boolean).length };
+  let critical = 0, people = 0;
+  ev.bRisk.forEach((r, i) => { counts[r]++; if (r > 0) { people += buildings[i].userData.people; if (buildings[i].userData.critical) critical++; } });
+  return { counts, flooded: counts[1] + counts[2] + counts[3], critical, people, road: ev.rFlooded.filter(Boolean).length };
 }
+
+let lastRFlooded = [];
+function fmtPeople(n) {
+  n = Math.round(n);
+  const r = n >= 1000 ? Math.round(n / 100) * 100 : n >= 100 ? Math.round(n / 10) * 10 : n;
+  return r.toLocaleString('en-US');
+}
+function fmtDist(m) { return m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.max(10, Math.round(m / 10) * 10) + ' m'; }
 
 function uploadWetTexture() {
   const { wetMask, wetData, wetTex } = world;
@@ -704,7 +767,10 @@ function updateFlooding() {
     '<div>Buildings flooded: <b>' + s.flooded + ' / ' + buildings.length + '</b></div>' +
     '<div>' + [1, 2, 3].map(k => chip(RISK_LEVELS[k].color) + RISK_LEVELS[k].name + ' <b>' + s.counts[k] + '</b>').join(' &nbsp; ') + '</div>' +
     '<div>Critical facilities flooded: <b>' + s.critical + ' / ' + CRITICAL_TOTAL + '</b></div>' +
-    '<div>Road tiles flooded: <b>' + s.road + ' / ' + roadTiles.length + '</b></div>';
+    '<div>Road tiles flooded: <b>' + s.road + ' / ' + roadTiles.length + '</b></div>' +
+    '<div>People at risk: about <b>' + fmtPeople(s.people) + '</b> of ' + fmtPeople(TOTAL_PEOPLE) + '</div>';
+  lastRFlooded = ev.rFlooded;
+  updateRoute();
 }
 
 function setWaterLevel(h) {
@@ -728,7 +794,8 @@ function stepWater() {
 // the lowest water level (in metres) at which each building floods, found by scanning upwards
 function computeThresholds() {
   const tmp = new Uint8Array(N * N);
-  buildings.forEach(b => { b.userData.floodsAtM = Infinity; });
+  buildings.forEach(b => { b.userData.floodsAtM = Infinity; delete b.userData.evac; });
+  roadTiles.forEach(t => { t.floodsAtM = Infinity; });
   const step = currentCfg.scanStepM ?? Math.max(0.05, (MAX_ELEV_M - MIN_ELEV_M) / 200);
   for (let m = MIN_ELEV_M; m <= MAX_ELEV_M + step; m += step) {
     computeWet(m, flowMode, tmp);
@@ -737,7 +804,10 @@ function computeThresholds() {
       const u = b.userData;
       if (u.floodsAtM === Infinity && isFlooded(u.x, u.z, u.ground, level, tmp)) u.floodsAtM = m;
     }
+    for (const t of roadTiles) if (t.floodsAtM === Infinity && isFlooded(t.x, t.z, t.ground, level, tmp)) t.floodsAtM = m;
   }
+  const maxScenario = Math.max(...scenarios.map(sc => sc.levelM), -Infinity);
+  roadTiles.forEach(t => { t.safe = t.floodsAtM > maxScenario; });          // road stays dry in every scenario
 }
 
 function refreshAnalysis() {
@@ -750,10 +820,10 @@ function refreshAnalysis() {
     const s = summarise(evs[i]);
     rows += '<tr><td>' + esc(sc.name) + '<br><span class="muted">' + esc(sc.label) + '</span></td>' +
       '<td>' + s.flooded + '/' + buildings.length + '</td><td>' + s.counts[3] + '</td>' +
-      '<td>' + s.critical + '/' + CRITICAL_TOTAL + '</td><td>' + s.road + '/' + roadTiles.length + '</td></tr>';
+      '<td>' + s.critical + '/' + CRITICAL_TOTAL + '</td><td>' + s.road + '/' + roadTiles.length + '</td><td>' + fmtPeople(s.people) + '</td></tr>';
   });
   $('compare').innerHTML =
-    '<table><tr><th>Scenario</th><th>Flooded</th><th>Severe</th><th>Critical</th><th>Road</th></tr>' + rows + '</table>';
+    '<table><tr><th>Scenario</th><th>Flooded</th><th>Severe</th><th>Critical</th><th>Road</th><th>People</th></tr>' + rows + '</table>';
 
   const ranked = buildings.map((b, i) => ({ b, i })).sort((p, q) => p.b.userData.floodsAtM - q.b.userData.floodsAtM);
   let html = '<ol>';
@@ -763,7 +833,7 @@ function refreshAnalysis() {
     html += '<li><b>' + esc(u.name) + '</b> ' + (u.critical ? '<span class="tag">critical</span> ' : '') +
       '<br><span class="muted">' + (u.floodsAtM === Infinity ? 'does not flood on this map'
         : 'floods at ' + u.floodsAtM.toFixed(1) + ' m' + (first >= 0 ? ', first in ' + esc(scenarios[first].name) : ', above all scenarios')) +
-      '</span></li>';
+      ' &middot; about ' + fmtPeople(u.people) + ' people</span></li>';
   }
   $('vulnerable').innerHTML = buildings.length ? html + '</ol>' : '<span class="muted">No buildings on this map.</span>';
   world.markers.forEach((m, i) => {
@@ -932,6 +1002,12 @@ function heightMetres(tags, type) {
   return BUILDING_TYPES[type].defaultHeightM;
 }
 
+function peopleFor(type, tags) {
+  const lv = parseFloat(tags['building:levels']);
+  if (type === 'house') return lv >= 3 ? Math.round(lv * 6) : BUILDING_TYPES.house.residents;     // tall block = flats
+  return BUILDING_TYPES[type].residents;
+}
+
 function parseOsm(elements, frame) {
   const crit = [], plain = [], roads = [], seen = new Set();
   for (const el of elements) {
@@ -948,7 +1024,7 @@ function parseOsm(elements, frame) {
     const [x, z] = frame.toScene(c.lat, c.lon);
     if (Math.abs(x) > 4.85 || Math.abs(z) > 4.85) continue;
     const type = classify(tags);
-    const item = { type, x, z, tags, heightM: heightMetres(tags, type), size: BUILDING_TYPES[type].placeSize,
+    const item = { type, x, z, tags, heightM: heightMetres(tags, type), size: BUILDING_TYPES[type].placeSize, people: peopleFor(type, tags),
                    name: typeof tags.name === 'string' && tags.name.trim() ? tags.name.trim().slice(0, 40) : '' };
     (BUILDING_TYPES[type].critical ? crit : plain).push(item);
   }
@@ -963,13 +1039,17 @@ function parseOsm(elements, frame) {
     if (!tooClose(it, 0.2)) chosen.push(it);
   }
 
+  // each drawn ordinary building stands for plain.length / (number drawn) buildings, so people totals cover the whole area
+  const drawnPlain = chosen.filter(it => !BUILDING_TYPES[it.type].critical).length;
+  const weight = drawnPlain ? Math.max(1, plain.length / drawnPlain) : 1;
   const counts = {};
   const specs = chosen.map(it => {
     counts[it.type] = (counts[it.type] || 0) + 1;
-    return { type: it.type, x: it.x, z: it.z, size: it.size, heightM: it.heightM,
+    return { type: it.type, x: it.x, z: it.z, size: it.size, heightM: it.heightM, people: it.people,
+             weight: BUILDING_TYPES[it.type].critical ? 1 : weight,
              name: it.name || BUILDING_TYPES[it.type].label + ' ' + counts[it.type] };
   });
-  return { specs, roads };
+  return { specs, roads, total: crit.length + plain.length };
 }
 
 async function geocode(query) {                      // turns a place name into coordinates (Nominatim, OpenStreetMap)
@@ -994,7 +1074,7 @@ function parseCoordinates(text) {
 function placeScenarios(baseM, maxM) {
   return PLACE_SCENARIOS.map(s => {
     const levelM = Math.min(baseM + s.rise, maxM);
-    return { name: s.name, storm: s.storm, drops: s.drops, levelM, label: '+' + s.rise + ' m rise' };
+    return { name: s.name, storm: s.storm, drops: s.drops, mm: s.mm, levelM, label: '+' + s.rise + ' m rise' };
   });
 }
 
@@ -1013,10 +1093,10 @@ async function loadPlace(lat, lon, widthKm, setStatus, label) {
   const unitsPerM = 10 / frame.widthM;
   const exaggeration = clamp(2.7 / ((maxM - minM) * unitsPerM), 1, Math.max(1, Math.min(20, 0.05 / unitsPerM)));
 
-  let specs = [], roads = [], osmNote = '';
+  let specs = [], roads = [], osmNote = '', osmTotal = 0;
   if (osm.status === 'fulfilled') {
     const parsed = parseOsm(osm.value, frame);
-    specs = parsed.specs; roads = parsed.roads;
+    specs = parsed.specs; roads = parsed.roads; osmTotal = parsed.total;
     if (!specs.length) osmNote = 'No buildings found in OpenStreetMap for this area.';
   } else {
     osmNote = 'Buildings and roads could not be loaded (' + osm.reason.message + '). Showing terrain only. Try again in a minute.';
@@ -1033,7 +1113,7 @@ async function loadPlace(lat, lon, widthKm, setStatus, label) {
              'Buildings and roads: &copy; OpenStreetMap contributors.',
   };
   const summary = 'Loaded ' + widthKm + ' km area. Elevation ' + lo.toFixed(0) + ' to ' + hi.toFixed(0) + ' m, ' +
-    specs.length + ' buildings, ' + roads.length + ' road segments.';
+    specs.length + ' buildings drawn (' + osmTotal + ' found), ' + roads.length + ' road segments.';
   return { cfg, summary, osmNote };
 }
 
@@ -1131,13 +1211,14 @@ function renderScenarioButtons() {
   for (const sc of scenarios) {
     const btn = document.createElement('button');
     btn.textContent = sc.name;
-    btn.onclick = () => { targetLevel = metresToWorld(sc.levelM); rainTarget = sc.drops; stormTarget = sc.storm; };
+    btn.onclick = () => { manualMode(); targetLevel = metresToWorld(sc.levelM); rainTarget = sc.drops; stormTarget = sc.storm; };
     box.appendChild(btn);
   }
   const reset = document.createElement('button');
   reset.textContent = 'Reset';
-  reset.onclick = () => { targetLevel = 0; rainTarget = 0; stormTarget = 0; };
+  reset.onclick = () => { manualMode(); targetLevel = 0; rainTarget = 0; stormTarget = 0; };
   box.appendChild(reset);
+  fillStormMenu();
 }
 
 function renderLegend() {
@@ -1149,6 +1230,7 @@ function applyPalette(safe) {
   const p = safe ? PALETTES.safe : PALETTES.normal;
   p.risk.forEach((hex, i) => { RISK_LEVELS[i + 1].color = hex; });
   ROAD_FLOOD_OBJ.setHex(p.roadFlood);
+  cbMode = safe;
   renderLegend();
   if (world) updateFlooding();
 }
@@ -1173,6 +1255,7 @@ function stepCamera(dt) {
 }
 for (const btn of document.querySelectorAll('[data-cam]')) {
   btn.onclick = () => {
+    if (walking) stopWalk();
     const kind = btn.dataset.cam;
     if (kind === 'top') flyTo([0, 15, 0.01], [0, 0, 0]);
     else if (kind === 'street') flyTo([0, getHeight(0, 4.3) + 0.55, 4.9], [0, getHeight(0, 0) + 0.45, 0]);
@@ -1182,6 +1265,7 @@ for (const btn of document.querySelectorAll('[data-cam]')) {
 controls.addEventListener('start', () => { camTween = null; });          // grabbing the view cancels a glide
 
 $('level').addEventListener('input', (e) => {
+  manualMode();
   targetLevel = parseFloat(e.target.value);             // dragging the slider takes over from a scenario
   rainTarget = 0; stormTarget = 0;
   setWaterLevel(targetLevel);
@@ -1264,9 +1348,124 @@ $('loadSample').onclick = goToSample;
 
 renderLegend();
 
+/* ======================================================================
+   EVACUATION ROUTES
+   ====================================================================== */
+class Heap {                                           // small binary min-heap of [key, value]
+  constructor() { this.a = []; }
+  get size() { return this.a.length; }
+  push(k, v) {
+    const a = this.a; a.push([k, v]); let i = a.length - 1;
+    while (i > 0) { const p = (i - 1) >> 1; if (a[p][0] <= a[i][0]) break; [a[p], a[i]] = [a[i], a[p]]; i = p; }
+  }
+  pop() {
+    const a = this.a, top = a[0], last = a.pop();
+    if (a.length) {
+      a[0] = last; let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1; let m = i;
+        if (l < a.length && a[l][0] < a[m][0]) m = l;
+        if (r < a.length && a[r][0] < a[m][0]) m = r;
+        if (m === i) break;
+        [a[m], a[i]] = [a[i], a[m]]; i = m;
+      }
+    }
+    return top;
+  }
+}
+const MAX_ACCESS = 2.5;                                // a building must be within this many scene units of a mapped road
+
+// facts that only change when the map or flood thresholds change: nearest road, and the water level that cuts the best route
+function staticEvac(b) {
+  const u = b.userData;
+  if (u.evac) return u.evac;
+  const ev = { access: -1, dist: Infinity, distM: Infinity, B: -Infinity };
+  roadTiles.forEach((t, i) => { const d = Math.hypot(t.x - u.x, t.z - u.z); if (d < ev.dist) { ev.dist = d; ev.access = i; } });
+  ev.distM = ev.dist * AREA_WIDTH_M / 10;
+  if (ev.access >= 0 && ev.dist <= MAX_ACCESS) {
+    // "widest path": the route whose lowest road tile floods last. B is the water level at which the last way out is cut.
+    const val = new Float64Array(roadTiles.length).fill(-Infinity), h = new Heap();
+    val[ev.access] = roadTiles[ev.access].floodsAtM; h.push(-val[ev.access], ev.access);
+    while (h.size) {
+      const [k, i] = h.pop(), v = -k;
+      if (v < val[i]) continue;
+      const t = roadTiles[i];
+      if (t.exit || t.safe) { ev.B = v; break; }
+      for (const j of t.adj) { const nv = Math.min(v, roadTiles[j].floodsAtM); if (nv > val[j]) { val[j] = nv; h.push(-nv, j); } }
+    }
+  }
+  u.evac = ev;
+  return ev;
+}
+
+// the shortest way out that avoids every road tile that is under water right now
+function dryRoute(ev) {
+  const n = roadTiles.length, dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), h = new Heap();
+  if (lastRFlooded[ev.access]) return null;
+  dist[ev.access] = 0; h.push(0, ev.access);
+  while (h.size) {
+    const [d, i] = h.pop();
+    if (d > dist[i]) continue;
+    const t = roadTiles[i];
+    if (t.exit || t.safe) {
+      const path = []; for (let k = i; k >= 0; k = prev[k]) path.push(k);
+      return { path: path.reverse(), lenM: d * AREA_WIDTH_M / 10, toEdge: t.exit };
+    }
+    for (const j of t.adj) {
+      if (lastRFlooded[j]) continue;
+      const nd = d + Math.hypot(roadTiles[j].x - t.x, roadTiles[j].z - t.z);
+      if (nd < dist[j]) { dist[j] = nd; prev[j] = i; h.push(nd, j); }
+    }
+  }
+  return null;
+}
+
+let route = null;
+function updateRoute() {
+  if (!world) return;
+  const mesh = world.routeMesh;
+  mesh.count = 0; route = null; mesh.visible = !walking;      // the dots are too big at eye level
+  if (!selected || !buildings.includes(selected)) return;
+  const u = selected.userData, ev = staticEvac(selected);
+  if (ev.access < 0 || ev.dist > MAX_ACCESS) { route = { state: 'noroad', ev }; return; }
+  const dr = dryRoute(ev);
+  route = dr ? { state: 'ok', ev, ...dr } : { state: 'cut', ev };
+  const dummy = new THREE.Object3D(), top = Math.max(waterLevel, 0);
+  let n = 0;
+  const dot = (x, z) => {
+    if (n >= mesh.instanceMatrix.count) return;
+    dummy.position.set(x, Math.max(getHeight(x, z), waterLevel) + 0.12, z);
+    dummy.updateMatrix(); mesh.setMatrixAt(n++, dummy.matrix);
+  };
+  const a = roadTiles[ev.access], steps = Math.max(1, Math.round(ev.dist / 0.14));
+  for (let k = 0; k <= steps; k++) dot(u.x + (a.x - u.x) * k / steps, u.z + (a.z - u.z) * k / steps);   // walk from the door to the road
+  if (dr) for (const i of dr.path) dot(roadTiles[i].x, roadTiles[i].z);
+  mesh.material.color.setHex(dr ? (cbMode ? 0xffffff : 0x19d36b) : 0xe02424);
+  mesh.count = n; mesh.instanceMatrix.needsUpdate = true;
+}
+
+function evacHtml(b) {
+  if (!route) return '';
+  const u = b.userData, ev = route.ev;
+  let h = '<br><b>Evacuation:</b> ';
+  if (route.state === 'noroad') return h + 'no major road mapped nearby' + (ev.access >= 0 ? ' (nearest ' + fmtDist(ev.distM) + ')' : '');
+  const road = roadTiles[ev.access];
+  if (route.state === 'ok') h += 'dry route of ' + fmtDist(route.lenM + ev.distM) + ' to ' + (route.toEdge ? 'the map edge' : 'high ground');
+  else h += '<span style="color:#ff9d9d"><b>cut off</b>, the roads around it are flooded</span>';
+  h += '<br>Nearest road floods at ' + (road.floodsAtM === Infinity ? 'no level on this map' : road.floodsAtM.toFixed(1) + ' m');
+  if (ev.B === -Infinity) h += '<br><span style="color:#ff9d9d">No way out on the mapped roads</span>';
+  else if (ev.B === Infinity) h += '<br>Route never cut off on this map';
+  else {
+    const sc = scenarios.find(s => s.levelM >= ev.B);
+    h += '<br>Last way out is cut at ' + ev.B.toFixed(1) + ' m' + (sc ? ' (' + esc(sc.name) + ')' : '');
+  }
+  if (road.floodsAtM < u.floodsAtM) h += '<br><span style="color:#ffd27a">&#9888; Its road floods before the building does</span>';
+  return h;
+}
+
 // click or tap a building to see its name; a drag (orbiting) does not count as a click
 const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
-let selected = null, downAt = null;
+let selected = null, downAt = null, cbMode = false;
 function buildingAt(clientX, clientY) {
   if (!world) return null;
   pointer.set(clientX / innerWidth * 2 - 1, -(clientY / innerHeight) * 2 + 1);
@@ -1282,7 +1481,9 @@ function tipHtml(b) {
   const when = u.floodsAtM === Infinity ? 'never floods on this map' : 'floods at ' + u.floodsAtM.toFixed(1) + ' m';
   return '<b>' + esc(u.name) + '</b>' + (u.critical ? ' <span class="tag">critical</span>' : '') +
     '<br>' + esc(u.label) + ', ground ' + worldToMetres(u.ground).toFixed(1) + ' m' +
-    '<br>' + when + '<br>Now: <b>' + (r ? chip(RISK_LEVELS[r].color) + RISK_LEVELS[r].name : 'Safe') + '</b>';
+    '<br>' + when + ' &middot; Now: <b>' + (r ? chip(RISK_LEVELS[r].color) + RISK_LEVELS[r].name : 'Safe') + '</b>' +
+    '<br>About <b>' + fmtPeople(u.people) + '</b> people' + (u.weight > 1.5 ? ' (stands for ~' + Math.round(u.weight) + ' similar buildings)' : '') +
+    evacHtml(b);
 }
 function updateTip() {
   const tip = $('tip');
@@ -1299,10 +1500,266 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
   const b = buildingAt(e.clientX, e.clientY);
   selected = b === selected ? null : b;
+  updateRoute();
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse' && e.buttons === 0) renderer.domElement.style.cursor = buildingAt(e.clientX, e.clientY) ? 'pointer' : '';
 });
+
+
+/* ======================================================================
+   STORM TIMELINE (play a storm hour by hour) AND REAL RAINFALL
+   ====================================================================== */
+let tl = null, tlT = 0, tlIndex = 1, tlSpeed = 2;
+const tlBase = () => (currentCfg && currentCfg.refLevelM != null) ? currentCfg.refLevelM : MIN_ELEV_M;
+
+function gaussSeries(totalMm) {                         // a made-up storm: rain builds up, peaks around hour 14, fades
+  const raw = []; let sum = 0;
+  for (let h = 0; h < TL_HOURS; h++) { const v = Math.exp(-0.5 * ((h + 0.5 - 14) / 4.5) ** 2); raw.push(v); sum += v; }
+  return raw.map(v => v / sum * totalMm);
+}
+// water rise (m above the base level) over time: rain fills it up, drainage empties it
+function simulateRise(series, g) {
+  const n = Math.round(TL_HOURS / TL_STEP), out = new Float32Array(n + 1), sub = 5, dt = TL_STEP / sub;
+  let L = 0;
+  for (let i = 0; i < n; i++) {
+    out[i] = L;
+    for (let k = 0; k < sub; k++) {
+      const hr = Math.min(TL_HOURS - 1, Math.floor(i * TL_STEP + k * dt));
+      L += (g * series[hr] - TL_DRAIN * L) * dt;
+    }
+  }
+  out[n] = L;
+  return out;
+}
+function buildTimeline(sc) {
+  const series = sc.series || gaussSeries(sc.mm || 100), base = tlBase();
+  let g = REAL_G;
+  if (!sc.series) { const unit = simulateRise(series, 1), pk = Math.max(...unit) || 1; g = Math.max(0, sc.levelM - base) / pk; }
+  const rise = simulateRise(series, g);
+  return { sc, series, rise, base, peak: Math.max(...rise), maxRain: Math.max(5, ...series), total: series.reduce((a, v) => a + v, 0) };
+}
+const levelAtT = (t) => {
+  const f = clamp(t / TL_STEP, 0, tl.rise.length - 1), i = Math.floor(f), j = Math.min(i + 1, tl.rise.length - 1);
+  return clamp(tl.base + tl.rise[i] + (tl.rise[j] - tl.rise[i]) * (f - i), MIN_ELEV_M, MAX_ELEV_M);
+};
+const rainAtT = (t) => tl.series[Math.min(TL_HOURS - 1, Math.floor(t))];
+const rainSoFar = (t) => { let a = 0; for (let h = 0; h < Math.floor(t); h++) a += tl.series[h]; return a + (tl.series[Math.min(TL_HOURS - 1, Math.floor(t))] || 0) * (t - Math.floor(t)); };
+
+function clockText(t) {
+  if (tl.sc.times) {
+    const d = new Date(tl.sc.times[0]);
+    if (!isNaN(d)) { d.setMinutes(d.getMinutes() + Math.round(t * 60)); return d.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+  }
+  const hh = Math.floor(t % 24), mm = Math.floor((t % 1) * 60);
+  return 'Day ' + (Math.floor(t / 24) + 1) + ', ' + String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+}
+
+function drawGraph() {
+  const cv = $('graph'), ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!tl) return;
+  const padL = 6, padB = 22, plotW = W - padL - 6, plotH = H - padB - 8, x = (t) => padL + t / TL_HOURS * plotW;
+  ctx.fillStyle = '#6aa6e6';                                              // rainfall bars
+  const bw = plotW / TL_HOURS;
+  tl.series.forEach((v, h) => { const bh = v / tl.maxRain * plotH * 0.95; ctx.fillRect(x(h) + 1, 8 + plotH - bh, Math.max(1, bw - 2), bh); });
+  ctx.strokeStyle = '#d6471f'; ctx.lineWidth = 3; ctx.beginPath();        // water level line
+  const maxRise = Math.max(tl.peak, 0.5);
+  tl.rise.forEach((v, i) => { const px = x(i * TL_STEP), py = 8 + plotH - v / maxRise * plotH * 0.95; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+  ctx.stroke();
+  ctx.strokeStyle = '#223'; ctx.lineWidth = 1.5; ctx.beginPath();         // time cursor
+  ctx.moveTo(x(tlT), 4); ctx.lineTo(x(tlT), 8 + plotH); ctx.stroke();
+  ctx.fillStyle = '#556'; ctx.font = '20px system-ui, sans-serif';
+  for (const h of [0, 12, 24, 36, 48]) ctx.fillText(h + 'h', clamp(x(h) - 10, 0, W - 34), H - 4);
+  ctx.fillStyle = '#6aa6e6'; ctx.fillRect(W - 250, 12, 14, 14); ctx.fillStyle = '#334'; ctx.fillText('rain (mm/h)', W - 230, 25);
+  ctx.fillStyle = '#d6471f'; ctx.fillRect(W - 250, 34, 14, 14); ctx.fillStyle = '#334'; ctx.fillText('water rise', W - 230, 47);
+}
+
+function updateTimelineText() {
+  if (!tl) return;
+  const rise = levelAtT(tlT) - tl.base;
+  $('clock').textContent = clockText(tlT);
+  $('tlInfo').textContent = 'Rain now ' + rainAtT(tlT).toFixed(1) + ' mm/h, so far ' + rainSoFar(tlT).toFixed(0) + ' of ' + tl.total.toFixed(0) +
+    ' mm. Water ' + (rise >= 0 ? '+' : '') + rise.toFixed(1) + ' m (peak +' + tl.peak.toFixed(1) + ' m).';
+  drawGraph();
+}
+
+function setTimeline(idx) {
+  if (!scenarios.length) { tl = null; return; }
+  tlIndex = clamp(idx, 0, scenarios.length - 1);
+  tl = buildTimeline(scenarios[tlIndex]);
+  tlT = 0;
+  $('tlStorm').value = String(tlIndex);
+  $('tlSlider').value = '0';
+  $('tlPlay').innerHTML = '&#9654; Play';
+  updateTimelineText();
+}
+function fillStormMenu() {
+  const sel = $('tlStorm');
+  sel.innerHTML = scenarios.map((sc, i) => '<option value="' + i + '">' + esc(sc.name) + ' (' + esc(sc.label) + ')</option>').join('');
+  sel.value = String(clamp(tlIndex, 0, Math.max(0, scenarios.length - 1)));
+}
+function manualMode() {                                   // the person took over: stop the storm timeline
+  tlMode = false; tlPlaying = false;
+  $('tlPlay').innerHTML = '&#9654; Play';
+}
+function seek(t) { if (!tl) return; tlT = clamp(t, 0, TL_HOURS); tlMode = true; stepTimeline(0); }
+
+let lastTlLevel = -1;
+function stepTimeline(dt) {                               // returns true while the timeline is driving the water
+  if (!tlMode || !tl || !world) return false;
+  if (tlPlaying) {
+    tlT += dt * tlSpeed;
+    if (tlT >= TL_HOURS) { tlT = TL_HOURS; tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Replay'; }
+    $('tlSlider').value = String(tlT);
+  }
+  const lvl = metresToWorld(levelAtT(tlT));
+  targetLevel = lvl;
+  if (Math.abs(lvl - waterLevel) > 1e-4 || lastTlLevel < 0) setWaterLevel(lvl);
+  lastTlLevel = lvl;
+  const i = clamp(rainAtT(tlT) / 10, 0, 1);
+  rainTarget = i * 3600;
+  stormTarget = i > 0.02 ? 0.25 + 0.75 * i : 0;
+  updateTimelineText();
+  return true;
+}
+
+$('tlStorm').addEventListener('change', (e) => { const was = tlPlaying; setTimeline(parseInt(e.target.value, 10)); if (was) { tlMode = true; tlPlaying = true; } });
+$('tlSpeed').addEventListener('change', (e) => { tlSpeed = parseFloat(e.target.value); });
+$('tlSlider').addEventListener('input', (e) => { tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Play'; seek(parseFloat(e.target.value)); });
+$('tlPlay').onclick = () => {
+  if (!tl) return;
+  if (tlPlaying) { tlPlaying = false; $('tlPlay').innerHTML = '&#9654; Play'; return; }
+  if (tlT >= TL_HOURS) tlT = 0;
+  tlMode = true; tlPlaying = true; lastTlLevel = -1;
+  $('tlPlay').innerHTML = '&#10074;&#10074; Pause';
+};
+tlSpeed = parseFloat($('tlSpeed').value);
+
+// ---- real rainfall from Open-Meteo ----
+const pad2 = (n) => String(n).padStart(2, '0');
+const isoDay = (d) => d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+{
+  const latest = new Date(Date.now() - 7 * 864e5);       // the archive runs about 5 days behind
+  $('rainDate').max = isoDay(latest);
+}
+$('rainSrc').addEventListener('change', (e) => { $('rainDate').style.display = e.target.value === 'past' ? 'block' : 'none'; });
+
+async function fetchRain(lat, lon, source, date) {
+  let url;
+  if (source === 'forecast') {
+    url = RAIN_FORECAST_URL + '?latitude=' + lat.toFixed(4) + '&longitude=' + lon.toFixed(4) + '&hourly=precipitation&forecast_days=7&timezone=auto';
+  } else {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('pick a date first');
+    const end = isoDay(new Date(new Date(date + 'T00:00:00Z').getTime() + 864e5));
+    url = RAIN_ARCHIVE_URL + '?latitude=' + lat.toFixed(4) + '&longitude=' + lon.toFixed(4) + '&start_date=' + date + '&end_date=' + end + '&hourly=precipitation&timezone=auto';
+  }
+  const res = await fetchWithTimeout(url, {}, 20000);
+  let json = null;
+  try { json = await res.json(); } catch (e) { /* handled below */ }
+  if (!res.ok || !json || json.error) throw new Error((json && json.reason) || 'HTTP ' + res.status);
+  const times = json.hourly && json.hourly.time, pr = json.hourly && json.hourly.precipitation;
+  if (!Array.isArray(times) || !Array.isArray(pr) || !times.length) throw new Error('no rainfall data came back');
+  const series = pr.map(v => (typeof v === 'number' && v > 0) ? v : 0);
+  let best = 0, bestSum = -1;                              // wettest 48-hour window
+  for (let st = 0; st + TL_HOURS <= series.length; st++) {
+    let sum = 0; for (let k = 0; k < TL_HOURS; k++) sum += series[st + k];
+    if (sum > bestSum) { bestSum = sum; best = st; }
+  }
+  const w = series.slice(best, best + TL_HOURS), tt = times.slice(best, best + TL_HOURS);
+  while (w.length < TL_HOURS) { w.push(0); tt.push(tt[tt.length - 1]); }
+  return { series: w, times: tt };
+}
+
+function addRealScenario(data, source) {
+  const probe = buildTimeline({ series: data.series });
+  const levelM = clamp(probe.base + probe.peak, MIN_ELEV_M, MAX_ELEV_M);
+  const peakRate = Math.max(...data.series);
+  const sc = { name: source === 'forecast' ? 'Real forecast' : 'Real storm', real: true, series: data.series, times: data.times,
+               levelM, mm: probe.total, label: probe.total.toFixed(0) + ' mm in 48 h',
+               storm: clamp(0.25 + peakRate / 14, 0.25, 1), drops: clamp(peakRate / 10, 0, 1) * 3600 };
+  currentCfg.scenarios = currentCfg.scenarios.filter(x => !x.real).concat(sc);
+  scenarios = currentCfg.scenarios;
+  if (!/Open-Meteo/.test(currentCfg.credits)) currentCfg.credits += ' Rainfall: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).';
+  $('credits').innerHTML = currentCfg.credits;
+  renderScenarioButtons();
+  refreshAnalysis();
+  setTimeline(scenarios.length - 1);
+  return sc;
+}
+
+$('rainBtn').onclick = async () => {
+  const st = $('rainStatus');
+  if (!currentCfg || currentCfg.kind !== 'place') { st.className = 'bad'; st.textContent = 'Load a real place first (search a city above). Rain data needs a location.'; return; }
+  const source = $('rainSrc').value;
+  $('rainBtn').disabled = true; st.className = 'muted'; st.textContent = 'Fetching rainfall...';
+  try {
+    const data = await fetchRain(currentCfg.lat, currentCfg.lon, source, $('rainDate').value);
+    const sc = addRealScenario(data, source);
+    st.className = sc.mm < 1 ? 'warn' : 'muted';
+    st.textContent = (sc.mm < 1 ? 'Almost no rain in this window (' + sc.mm.toFixed(1) + ' mm), so nothing floods. ' : '') +
+      'Added "' + sc.name + '": ' + sc.mm.toFixed(0) + ' mm in 48 h, water peaks at +' + (sc.levelM - tlBase()).toFixed(1) +
+      ' m. Press Play. Model assumption: each mm of rain raises the water ' + REAL_G + ' m and drainage removes ' + Math.round(TL_DRAIN * 100) + ' % per hour.';
+  } catch (err) {
+    st.className = 'bad'; st.textContent = 'Could not get rainfall: ' + err.message + '.';
+  } finally { $('rainBtn').disabled = false; }
+};
+
+/* ======================================================================
+   WALK MODE (first person)
+   ====================================================================== */
+let walking = false, walkYaw = 0, walkPitch = 0, savedView = null;
+const walkPos = new THREE.Vector3(), keys = new Set(), EYE = 0.16;
+function startWalk() {
+  savedView = { p: camera.position.clone(), t: controls.target.clone() };
+  let x = 0, z = 4.3, yaw = 0;
+  if (selected) {                                                    // start in front of the selected building, facing it
+    const u = selected.userData, dx = camera.position.x - u.x, dz = camera.position.z - u.z, l = Math.hypot(dx, dz) || 1;
+    x = clamp(u.x + dx / l * 0.7, -4.9, 4.9); z = clamp(u.z + dz / l * 0.7, -4.9, 4.9);
+    yaw = Math.atan2(-(u.x - x), -(u.z - z));
+  }
+  walkPos.set(x, 0, z); walkYaw = yaw; walkPitch = -0.05;
+  camTween = null; controls.enabled = false; camera.rotation.order = 'YXZ'; camera.near = 0.05; camera.updateProjectionMatrix();
+  walking = true; $('walkBtn').textContent = 'Exit walk mode'; $('walkHud').style.display = 'block';
+  updateRoute();
+}
+function stopWalk() {
+  walking = false; keys.clear();
+  controls.enabled = true; camera.rotation.order = 'XYZ'; camera.near = 0.1; camera.updateProjectionMatrix();
+  camera.position.copy(savedView.p); controls.target.copy(savedView.t); controls.update();
+  $('walkBtn').textContent = 'Walk mode'; $('walkHud').style.display = 'none';
+  updateRoute();
+}
+function updateWalk(dt) {
+  const fwd = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0);
+  const side = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
+  const speed = (keys.has('shift') ? 3 : 1.3) * dt, sy = Math.sin(walkYaw), cy = Math.cos(walkYaw);
+  walkPos.x = clamp(walkPos.x + (-sy * fwd + cy * side) * speed, -4.9, 4.9);
+  walkPos.z = clamp(walkPos.z + (-cy * fwd - sy * side) * speed, -4.9, 4.9);
+  const ground = getHeight(walkPos.x, walkPos.z), wet = world.wetMask[cellOf(walkPos.x, walkPos.z)] === 1 && waterLevel > ground;
+  camera.position.set(walkPos.x, (wet ? waterLevel : ground) + EYE, walkPos.z);       // when flooded you float on the surface
+  camera.rotation.set(walkPitch, walkYaw, 0);
+  const depth = wet ? (waterLevel - ground) / WORLD_PER_M : 0, hud = $('walkHud');
+  hud.className = depth >= 1 ? 'danger' : '';
+  hud.innerHTML = (depth >= 1 ? '<b>DANGER</b> ' : '') + 'Water here: <b>' + depth.toFixed(1) + ' m</b> deep &middot; ground ' + worldToMetres(ground).toFixed(0) + ' m' +
+    (tlMode && tl ? ' &middot; ' + esc(clockText(tlT)) : '') +
+    '<br><span style="opacity:.75">W A S D or arrows to move, Shift to run, drag to look, Esc to leave</span><button id="walkExit">Exit</button>';
+  const ex = $('walkExit'); if (ex) ex.onclick = () => stopWalk();
+}
+$('walkBtn').onclick = () => walking ? stopWalk() : startWalk();
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!walking || !(e.buttons & 1)) return;
+  walkYaw -= (e.movementX || 0) * 0.005;
+  walkPitch = clamp(walkPitch - (e.movementY || 0) * 0.005, -1.2, 1.2);
+});
+addEventListener('keydown', (e) => {
+  if (!walking || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') { stopWalk(); return; }
+  if (['w', 'a', 's', 'd', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { keys.add(k); e.preventDefault(); }
+});
+addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
 
 // keep the 3D view clear of the control panel on wide screens by sliding the picture to the right
 function updateLayout() {
@@ -1348,7 +1805,8 @@ function stepWeather(dt) {
 
 if (new URLSearchParams(location.search).get('debug') === '1') {       // used by automated tests
   window.floodApp = { get buildings() { return buildings; }, get roadTiles() { return roadTiles; }, get data() { return data; },
-                      get cfg() { return currentCfg; }, pick: (x, y) => { const b = buildingAt(x, y); selected = b; return b && b.userData.name; },
+                      get cfg() { return currentCfg; }, pick: (x, y) => { const b = buildingAt(x, y); selected = b; updateRoute(); return b && b.userData.name; },
+                      get route() { return route; }, get tl() { return tl; }, seek, stepTimeline, get walking() { return walking; },
                       screenOf: (i) => { const u = buildings[i].userData; const v = new THREE.Vector3(u.x, u.ground + u.height / 2, u.z).project(camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, metresToWorld, worldToMetres, getHeight };
 }
 
@@ -1357,10 +1815,9 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   if (!world) return;
   world.water.material.uniforms.uTime.value = clock.elapsedTime;
-  stepWater();
+  if (!stepTimeline(dt)) stepWater();
   stepWeather(dt);
-  stepCamera(dt);
-  controls.update();
+  if (walking) updateWalk(dt); else { stepCamera(dt); controls.update(); }
   updateTip();
   renderer.render(scene, camera);
 });
