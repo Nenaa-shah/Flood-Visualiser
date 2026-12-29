@@ -1,3 +1,5 @@
+https://nenaa-shah.github.io/Flood-Visualiser/
+
 [README.md](https://github.com/user-attachments/files/36922534/README.md)
 # 3D Flood Risk Visualiser
 
@@ -63,18 +65,3 @@ screenshot.png  image used in this README
 
 ## Deploy on GitHub Pages
 
-1. Put `index.html`, `heightmap.png` and `screenshot.png` at the top level of your repository (or note the folder name, which becomes part of the URL).
-2. On GitHub, open **Settings**, then **Pages**.
-3. Under **Build and deployment**, set **Source** to *Deploy from a branch*, choose your `main` branch and the `/ (root)` folder, then **Save**.
-4. After a minute or two the site is live at `https://YOUR-USERNAME.github.io/YOUR-REPO/`. Put that link at the top of this README.
-
-## Ideas for next
-
-- Water that flows and spreads over time
-- Real building footprints and elevations
-- Click a building to see details
-- Compare two scenarios on screen at once
-
-## Credits
-
-Built with [Three.js](https://threejs.org/). Heightmap tips use [Tangram Heightmapper](https://tangrams.github.io/heightmapper/).
