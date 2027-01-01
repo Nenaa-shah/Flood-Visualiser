@@ -4,8 +4,7 @@ An interactive 3D scene that shows how flooding could affect an area. Raise the 
 
 ![Heavy rain scenario with flooded buildings highlighted](screenshot.png)
 
-**Live demo:** https://YOUR-USERNAME.github.io/YOUR-REPO/ (replace after you publish it, see [Deploy](#deploy-on-github-pages))
-
+**Live demo:** https://nenaa-shah.github.io/Flood-Visualiser/
 ## What it does
 
 - **Terrain from a heightmap image.** A grayscale picture becomes a 3D landscape, scaled to real metres.
@@ -88,17 +87,6 @@ npm test
 
 The tests check the flood fill, risk ratings, water simulation, storms, evacuation routes, shelters, drainage, place data and the Venice comparison against known answers.
 
-## Deploy on GitHub Pages
-
-1. Put everything in this folder at the top level of your repository (or note the folder name, which becomes part of the URL).
-2. On GitHub, open **Settings**, then **Pages**.
-3. Under **Build and deployment**, set **Source** to *Deploy from a branch*, choose your `main` branch and the `/ (root)` folder, then **Save**.
-4. After a minute or two the site is live at `https://YOUR-USERNAME.github.io/YOUR-REPO/`. Put that link at the top of this README.
-
-## Ideas for next
-
-- Surveyed ground heights for one city, to repeat the Venice check with better data
-- Drains that back up when the river is high
 
 ## Credits
 
